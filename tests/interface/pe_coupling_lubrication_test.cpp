@@ -206,6 +206,7 @@ static void refuse( pc::Engine& engine )
    engine.configureLubrication( ok );
    expect( same( engine.lubrication(), ok ), "the getter returns the installed configuration" );
    pc::LubricationConfig off;
+   off.meshClampFactor = 1.0;   // the clamp rule applies to an enabled model only
    engine.configureLubrication( off );
    pc::LubricationConfig offRead( engine.lubrication() );
    expect( offRead.model == pc::LubricationModel::off && offRead.lubricationBlendHalfWidth == 0.0 &&

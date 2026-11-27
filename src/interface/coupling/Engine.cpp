@@ -1493,7 +1493,7 @@ bool Engine::splitImpulse() const
  *            (pe::lubrication::checkParameters(): a non-finite or negative value, a gap floor or
  *            impulse cap that is not positive, a legacy cutoff that is not positive), a value
  *            that is not finite in pe::real, or a positive meshClampFactor without a positive
- *            meshWidth (the clamp would silently be disarmed).
+ *            meshWidth with a model other than off (the clamp would silently be disarmed).
  *
  * A setup call: it must come before the first body (also before planes) is created, because pe
  * pads the detection boxes of the bodies by the lubrication band when it files them. The add-on
@@ -1528,7 +1528,7 @@ void Engine::configureLubrication( const LubricationConfig& config )
       if( !finiteReal( v ) )
          throw std::invalid_argument( where( function ) + "a lubrication parameter is not finite "
                                       "(also after conversion to pe::real)" );
-   if( config.meshClampFactor > 0.0 && !( config.meshWidth > 0.0 ) )
+   if( enabled && config.meshClampFactor > 0.0 && !( config.meshWidth > 0.0 ) )
       throw std::invalid_argument( where( function ) + "a positive meshClampFactor needs a "
                                    "positive meshWidth (the mesh clamp would be disarmed)" );
 

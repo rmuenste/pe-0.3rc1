@@ -308,8 +308,9 @@ viscosity is the one of `setFluidViscosity()`. `lubrication()` returns what is i
 - **Validation shared with the native setup**: `pe::lubrication::checkParameters()` and
   `applyParameters()` (pe/core/lubrication/Params.h) are what `applyOptionalLubricationParams()`
   uses as well; a deck that enables the add-on with invalid values is now refused there too. The
-  Engine additionally refuses a positive mesh clamp without a positive mesh width (natively the
-  width is pushed later by `set_lubrication_mesh_dx()`, so the native path only warns).
+  Engine additionally refuses a positive mesh clamp without a positive mesh width for an enabled
+  model (natively the width is pushed later by `set_lubrication_mesh_dx()`, so the native path
+  only warns).
 - Refused: an enabled model with a solver without the stage (`Setting::lubrication`), and on
   more than one process (not implemented yet: pe's shadow-copy margin and the reach rules would
   have to include the lubrication band).
