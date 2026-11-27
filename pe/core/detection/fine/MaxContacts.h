@@ -2098,136 +2098,75 @@ void MaxContacts::collideSphereCylinder( SphereID s, CylinderID c, CC& contacts 
 
 
 //*************************************************************************************************
-/*!\brief Contact generation between a Sphere and a Cylinder.
+/*!\brief Contact generation between a Sphere and an InnerCylinder (a closed container: the
+ *        sphere lives inside).
  * \ingroup contact_generation
  *
  * \param s The colliding sphere.
- * \param c The colliding cylinder.
+ * \param c The containing inner cylinder.
  * \param contacts Contact container for the generated contacts.
  * \return void
  *
- * TODO
+ * Up to three contacts: the lateral surface (if the sphere's centre is off the axis) and the
+ * nearer end cap. Each has the normal from the wall towards the sphere (into the container)
+ * and the contact point halfway between the sphere's surface and the wall, in global
+ * coordinates; a contact is created below contactThreshold and, as pe does for this container,
+ * at a positive gap below wallThreshold + contactThreshold.
  */
 template< typename CC >  // Type of the contact container
 void MaxContacts::collideSphereInnerCylinder( SphereID s, InnerCylinderID c, CC& contacts )
 {
-   Vec3 normal;
-   Vec3 contactPoint;
-   real penetrationDepth;
-
-//   if(gjkEPAcollideHybrid< SphereID, CylinderID >(s, c, normal, contactPoint, penetrationDepth)) {
-//      //bodys possibly overlap
-//      //normal points form object2 (c) to object1 (s)
-//      contacts.addVertexFaceContact( s, c, contactPoint, normal, penetrationDepth );
-//      std::cout << "Penetration depth: " << penetrationDepth << std::endl;
-//      pe_LOG_DEBUG_SECTION( log ) {
-//         log << "      Contact created between sphere " << s->getID()
-//            << " and cylinder " << c->getID() << " (dist=" << penetrationDepth << ")";
-//      }
-//   }
    Rot3 R1( c->getRotation() );
    R1.transpose();
 
-   // Position of sphere in cylinder frame
-   const Vec3 localCenter( R1 * c->getPosition());
-   const Vec3 localSphereCenter( R1 * s->getPosition());
-   const Vec3 rPos( R1 * (s->getPosition() - c->getPosition()) );
-   const Vec3 r2Pos( R1 * s->getPosition() );
+   // Position of the sphere's centre in the cylinder frame (the axis is the local x axis)
+   const Vec3 rPos( R1 * ( s->getPosition() - c->getPosition() ) );
 
-   // vLocal = rPos
-   real dist2 = std::sqrt(rPos[1] * rPos[1] + rPos[2] * rPos[2]);
-   normal = Vec3(0, rPos[1], rPos[2]);
-   normal.normalize();
+   // Lateral surface
+   const real dist2( std::sqrt( rPos[1] * rPos[1] + rPos[2] * rPos[2] ) );
+   if( dist2 > real(0) ) {
+      Vec3 normal( 0, rPos[1], rPos[2] );
+      normal.normalize();
+      const real dist( c->getRadius() - ( dist2 + s->getRadius() ) );
+      if( dist < contactThreshold || dist < wallThreshold + contactThreshold ) {
+         const real k( dist2 + s->getRadius() + real(0.5) * dist );
+         const Vec3 cPos( rPos[0], 0, 0 );
 
-   real dist = c->getRadius() - ( dist2 + s->getRadius() );
-   if( dist < contactThreshold ) {
+         // lPos is the local position of the contact
+         const Vec3 lPos( cPos + normal * k );
+         const Vec3 contactPoint( c->getPosition() + c->getRotation() * lPos );
+         normal = -( c->getRotation() * normal );
 
-     const real k( dist2 + s->getRadius() + real(0.5) * dist );
-     Vec3 cPos = Vec3(r2Pos[0], 0, 0);
-
-     // lPos is the local position of the contact
-     const Vec3 lPos( cPos + normal * k );
-     normal = -(c->getRotation() * normal);
-     contactPoint = c->getRotation() * lPos;
-
-     // Negative dist mean penetration
-     contacts.addVertexFaceContact( s, c, contactPoint, normal, dist );
-   }
-   else if( dist < wallThreshold + contactThreshold ) {
-
-     const real k( dist2 + s->getRadius() + real(0.5) * dist );
-     Vec3 cPos = Vec3(r2Pos[0], 0, 0);
-
-     // lPos is the local position of the contact
-     const Vec3 lPos( cPos + normal * k );
-     normal = -(c->getRotation() * normal);
-     contactPoint = c->getRotation() * lPos;
-
-     // Negative dist mean penetration
-     contacts.addVertexFaceContact( s, c, contactPoint, normal, dist );
-
+         // Negative dist means penetration
+         contacts.addVertexFaceContact( s, c, contactPoint, normal, dist );
+         pe_LOG_DEBUG_SECTION( log ) {
+            log << "      Contact created between sphere " << s->getID()
+                << " and the lateral surface of inner cylinder " << c->getID() << " (dist=" << dist << ")";
+         }
+      }
    }
 
-   real hlength = c->getLength() * real(0.5);
-
-   if(rPos[0] <= 0.0) {
-     dist = hlength + (rPos[0] - s->getRadius());
-
-     if( dist < contactThreshold ) {
-       normal = Vec3(1, 0, 0);
-       contactPoint = Vec3(0.5 * dist, rPos[1], rPos[2]);
-
-       // Transform to world frame
-       normal = c->getRotation() * normal;
-       contactPoint = c->getRotation() * contactPoint;
-
-       contacts.addVertexFaceContact(s, c, contactPoint, normal, dist);
-     }
-     else if( dist < wallThreshold + contactThreshold ) {
-
-       normal = Vec3(1, 0, 0);
-       contactPoint = Vec3(0.5 * dist, rPos[1], rPos[2]);
-
-       // Transform to world frame
-       normal = c->getRotation() * normal;
-       contactPoint = c->getRotation() * contactPoint;
-
-       contacts.addVertexFaceContact(s, c, contactPoint, normal, dist);
-
-     }
+   // The nearer end cap
+   const real hlength( c->getLength() * real(0.5) );
+   const bool lower( rPos[0] <= real(0) );
+   const real dist( lower ? hlength + ( rPos[0] - s->getRadius() )
+                          : hlength - ( rPos[0] + s->getRadius() ) );
+   if( dist < contactThreshold || dist < wallThreshold + contactThreshold ) {
+      const Vec3 localNormal( lower ? real(1) : real(-1), 0, 0 );
+      const Vec3 lPos( lower ? -hlength + real(0.5) * dist : hlength - real(0.5) * dist,
+                       rPos[1], rPos[2] );
+      const Vec3 normal( c->getRotation() * localNormal );
+      const Vec3 contactPoint( c->getPosition() + c->getRotation() * lPos );
+      contacts.addVertexFaceContact( s, c, contactPoint, normal, dist );
+      pe_LOG_DEBUG_SECTION( log ) {
+         log << "      Contact created between sphere " << s->getID()
+             << " and an end cap of inner cylinder " << c->getID() << " (dist=" << dist << ")";
+      }
    }
-
-   if( rPos[0] > 0.0) {
-
-     dist = hlength - (rPos[0] + s->getRadius());
-
-     if( dist < contactThreshold ) {
-       normal = Vec3(-1, 0, 0);
-       contactPoint = Vec3(c->getLength() + 0.5 * dist, r2Pos[1], r2Pos[2]);
-
-       // Transform to world frame
-       normal = c->getRotation() * normal;
-       contactPoint = c->getRotation() * contactPoint;
-
-       contacts.addVertexFaceContact( s, c, contactPoint, normal, dist );
-     }
-     else if( dist < wallThreshold + contactThreshold ) {
-
-       normal = Vec3(-1, 0, 0);
-       contactPoint = Vec3(c->getLength() + 0.5 * dist, r2Pos[1], r2Pos[2]);
-
-       // Transform to world frame
-       normal = c->getRotation() * normal;
-       contactPoint = c->getRotation() * contactPoint;
-
-       contacts.addVertexFaceContact( s, c, contactPoint, normal, dist );
-
-     }
-
-   }
-
 }
 //*************************************************************************************************
+
+
 //*************************************************************************************************
 /*!\brief Contact generation between a Sphere and a Plane.
  * \ingroup contact_generation
