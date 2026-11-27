@@ -178,7 +178,7 @@ meshes, unions).
 `mpi`, `constraintSolver` (the full `pe_CONSTRAINT_SOLVER` name), `gravity`, `buoyancy`,
 `realSize` (`sizeof(pe::real)`), `realDigits` (its mantissa digits), `cgal`, `mobileInfinite`,
 `sleepMode` (nonzero `PE_SLEEP_THRESHOLD`), `checkpointsSupported` (no sleep mode and
-`realDigits` $\le 53$). A CFD code that needs a particular solver checks `constraintSolver`, as
+`realDigits` $\le 53$), `lubricationStage` (the solver runs pe's lubrication stage). A CFD code that needs a particular solver checks `constraintSolver`, as
 FEAT3 does for `HardContactAndFluid`.
 
 A world setting whose availability depends on the solver throws `std::runtime_error` naming
@@ -193,6 +193,7 @@ the setting and the solver when the solver lacks it; `isSupported( Setting )` as
 | `maxIterations` / `setMaxIterations()` | `setMaxIterations( size_t )` exists | detector |
 | `contactRelaxation` / `setContactRelaxation()` | `setRelaxationParameter( real )` exists | detector |
 | `splitImpulse` / `setSplitImpulse()`, `splitImpulse()` | `setSplitImpulse( bool )`, `getSplitImpulse()` exist | detector |
+| `lubrication` / `configureLubrication()` with a model other than off | the solver runs the lubrication stage | declared `hasLubricationStage` (as pe's native setup) |
 
 Under `HardContactEulerLagrange`, `setGravity()` and `setFluidDensity()` throw even for zero
 values: a gravity set there would be silently ignored, which is exactly the trap of the table
@@ -257,8 +258,69 @@ make the whole library build under any solver: under `pe::response::FFDSolver`, 
   global body: every process must make the same `createPlane()` calls in the same order, so the
   plane gets the same id everywhere (`pe-coupling-mpi` checks that).
 
+- `createCylinderWall( centre, axis, radius, length, material, userId = 0 )` creates a fixed
+  solid cylinder (bodies live outside it, e.g. the bob of a Couette cell);
+  `createInnerCylinderWall( ... )` a fixed `InnerCylinder`, a closed cylindrical container
+  (lateral surface and both end caps; bodies live inside). The axis need not be normalized; pe's
+  cylinders have their axis along the local x axis, so the Engine sets the orientation that
+  rotates x onto the given axis (for an axis along z the rotated x axis is exact up to one
+  rounding, about 6e-17 in its x component). One process only (not implemented on several).
+- `setWallRotation( wall, Omega )` prescribes the rotation of such a cylinder about its axis: the
+  wall stays fixed (infinite mass) and gets the angular velocity Omega times the unit axis given
+  at creation. pe uses a fixed body's velocity as the surface velocity in its contacts (friction
+  included: a contact point p moves with Omega axis x (p - centre)); this needs `MOBILE_INFINITE`
+  (the default of `PE_MOBILE_INFINITE`; without it the call throws). pe integrates the wall's
+  orientation with that angular velocity in every step; the shape is invariant under it, the
+  orientation is state: the checkpoint records fixed bodies with their orientation and
+  velocities, so a restart that recreates the walls in the same order and reads the checkpoint
+  continues bit for bit (`pe-coupling-walls-cpwrite`/`-cpread`).
+- **Walls.** `BodyState::wall` (and `isWall()`) marks planes, inner cylinders and the cylinders
+  created by `createCylinderWall()` (a process-wide registry, like pe's world). A CFD code does
+  not couple walls to its fluid: its mesh ends at them. The selections are unchanged (walls are
+  fixed, so `Selection::movable` excludes them; `Selection::all` includes them).
+  `ShapeKind::innerCylinder` is new (inner cylinders were `other`).
+- Contacts: sphere-cylinder through GJK/EPA, sphere-inner cylinder analytically
+  (`MaxContacts::collideSphereInnerCylinder()`, which also creates contacts at a positive gap
+  below `wallThreshold`). **pe's lubrication add-on has sphere-sphere and sphere-plane pairs
+  only: there is no lubrication between a sphere and a cylinder wall** (a later extension of the
+  add-on).
+
 Other shapes are created with native pe calls; the Engine enumerates and couples them all the
 same.
+
+## Lubrication
+
+`configureLubrication( const LubricationConfig& )` selects and parameterises pe's runtime
+lubrication add-on (pe/core/lubrication/, [lubrication-contacts.md](lubrication-contacts.md));
+the physics stays in pe: pair detection in the lubrication band, the Kroupa et al. 2016
+resistances, the per-step semi-implicit integration. The caller supplies what pe cannot know,
+the mesh width of the resolved flow. `LubricationConfig` carries the model (`off`, the default;
+`kroupaDeficit`, the resistances minus their value at the activation gap, meant for a resolved
+coupling; `kroupa2016`; `legacy`), the integration scheme, the cutoff factor (or 0 and the
+legacy absolute cutoff), the mesh width and the mesh clamp factor (outer cutoff
+min(cutoffFactor a_ref, meshClampFactor meshWidth)), the slip/saturation scale `epsCritical`,
+the gap floor, the impulse cap, the two blend half-widths and the tangential, twisting, slip,
+separation, wall and box-inflation switches; the defaults are pe's native defaults. The
+viscosity is the one of `setFluidViscosity()`. `lubrication()` returns what is installed.
+
+- **A setup call**: refused (`std::logic_error`) once the world holds a body, because pe pads a
+  body's detection box by the lubrication band when it files it.
+- **Validation shared with the native setup**: `pe::lubrication::checkParameters()` and
+  `applyParameters()` (pe/core/lubrication/Params.h) are what `applyOptionalLubricationParams()`
+  uses as well; a deck that enables the add-on with invalid values is now refused there too. The
+  Engine additionally refuses a positive mesh clamp without a positive mesh width (natively the
+  width is pushed later by `set_lubrication_mesh_dx()`, so the native path only warns).
+- Refused: an enabled model with a solver without the stage (`Setting::lubrication`), and on
+  more than one process (not implemented yet: pe's shadow-copy margin and the reach rules would
+  have to include the lubrication band).
+- **off** disables the add-on and installs zero blend bands, so the results are those of a world
+  that was never configured.
+- The parameters live in pe's process-wide store (as natively); every process of a replicated
+  coupling configures the same values, and every replica computes its pair impulses inside its
+  own world (nothing is summed across processes).
+- pe keeps no lubrication state between steps (the per-contact weights live for one step), so a
+  checkpoint needs none; a restart configures the same values before recreating the bodies.
+- One scalar mesh width for the whole world: exact only for a uniform mesh.
 
 ## Enumeration and state
 
@@ -651,6 +713,18 @@ The names avoid assuming that every process holds every body (`Selection::movabl
 
 The coupling API needed a few small changes in pe; all existing tests pass with them.
 
+- **Sphere-inner cylinder contacts (`MaxContacts::collideSphereInnerCylinder()`).** The contact
+  points lacked the cylinder's position (correct only for a cylinder centred at the origin) and
+  the end-cap contact points sat at the cylinder's mid-plane (local x = dist/2 instead of the
+  cap), which put the friction of a cap contact at the wrong lever arm. Both are fixed; the
+  lateral contact of a cylinder centred at the origin is computed with the same expressions as
+  before (bit for bit), a sphere on the axis no longer gets a lateral contact with a zero
+  normal. Native setups with an inner cylinder that is not centred at the origin (e.g. the EL
+  terminal-velocity cylinder wall) get the corrected contact points.
+- **Lubrication parameters (`pe/core/lubrication/Params.h`).** `ParameterSet`,
+  `currentParameters()`, `checkParameters()`, `applyParameters()`: the native setup and
+  `Engine::configureLubrication()` validate and install through them.
+
 - **System ids of global bodies without MPI (`pe/core/UniqueID.h`).** pe drew local and global
   ids from two counters that both start at 0; with MPI the global ones carry a different prefix,
   but without MPI (no prefix bits) the first global body (created in `pe_GLOBAL_SECTION`) and
@@ -727,7 +801,9 @@ about loads applied through `applyLoads()`.
 - Unresolved Euler-Lagrange coupling (hydro state, drag closures).
 - Creation of shapes other than spheres and planes, body destruction, joints (use native pe).
 - Case setup functions, configuration files, output writers (VTK, POV-Ray), logging.
-- Lubrication switches (pe's runtime lubrication add-on is configured natively).
+- Lubrication on several processes; a local mesh width (one scalar per world only); lubrication
+  between spheres and cylinder walls (the add-on has sphere-sphere and sphere-plane pairs).
+- Cylinder walls on several processes.
 - Sleep-mode checkpoints.
 
 ## Tests
@@ -752,6 +828,10 @@ All in `tests/interface/`, each scenario in its own process, label `coupling`
 | `pe-coupling-checkpoint-history-write`/`-history-restart` | characterisation: bodies created and destroyed after stepping began, grid inactive, restart only up to round-off |
 | `pe-coupling-plane-geometry` | characterisation: the stored normal of a tilted plane at rest changes in its first step |
 | `pe-coupling-checkpoint-errors` | error paths against a differing live state with a pending load (nothing may change), worlds out of scope (union, planes moving or rotating at 0.01 and at a sub-tolerance 1e-9), stream settings (hex, noskipws, pending width, fill, comma locale), build without checkpoint support |
+| `pe-coupling-lubrication-api`/`-off`/`-native` | lubrication through the API and through pe's native setup: the same trajectory bit for bit; slower approaches of a sphere pair and of a sphere to a plane than off |
+| `pe-coupling-lubrication-refuse`, `-nostage` | the refusals (invalid values, clamp without mesh width, after the first body; nothing changes), the getter; a solver without the stage refuses an enabled model |
+| `pe-coupling-walls-api`, `-contact` | cylinder walls: creation along several axes, the wall flag, refusals; a sphere pressed against the bob, the inner cylinder's lateral surface and its end cap, at rest and rotating with +-Omega (dragged along the surface velocity, spin from the contact point) |
+| `pe-coupling-walls-cpwrite`/`-cpread` | a restart with a rotating bob and an inner cylinder bit for bit |
 | `pe-coupling-mpi`, `pe-coupling-mpi-single` | two ranks: synchronization before the first step (creation only, and after a handle replacement), relaxation across the cut, API planes with equal ids, shadow copies reported and classified, refusals, exclusive section; one rank: fully functional, a sphere resting on an API plane |
 
 ## Related notes

@@ -216,6 +216,7 @@ inline ShapeKind shapeKind( GeomType type )
       case cylinderType:     return ShapeKind::cylinder;
       case triangleMeshType: return ShapeKind::triangleMesh;
       case planeType:        return ShapeKind::plane;
+      case innerCylinderType: return ShapeKind::innerCylinder;
       default:               return ShapeKind::other;
    }
 }
@@ -266,6 +267,31 @@ inline SlabTopology& slabTopology()
 {
    static SlabTopology topology;
    return topology;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief The cylinder walls created by Engine::createCylinderWall() and
+ *        createInnerCylinderWall() in this process: system id -> unit axis (pe's real, as given
+ *        at creation). Process-wide like pe's world (a later Engine handle keeps them).
+ */
+inline std::map<id_t,Vec3>& cylinderWalls()
+{
+   static std::map<id_t,Vec3> walls;
+   return walls;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Whether a body is a wall: a plane, an inner cylinder or a registered cylinder wall.
+ */
+inline bool isWallBody( ConstBodyID body )
+{
+   return body->getType() == planeType || body->getType() == innerCylinderType ||
+          ( body->getType() == cylinderType && body->isFixed() &&
+            cylinderWalls().count( body->getSystemID() ) != 0 );
 }
 //*************************************************************************************************
 
@@ -671,6 +697,9 @@ struct Engine::Impl
    std::string checkpointRecord( const char* function, const char* tag, ConstBodyID body ) const;
    std::string reachError( ConstBodyID body, real h ) const;
    int         ownerSlab ( const Vec3& gpos ) const;
+   BodyId      createCylinder( const char* function, bool inner, const Vec3d& centre,
+                               const Vec3d& axis, double radius, double length,
+                               MaterialId material, std::uint64_t userId );
    bool        closingPlane() const { return slabTopology().decomposed &&
 #if HAVE_MPI
       static_cast<int>( slabTopology().halfSpaces.size() ) == MPISettings::size();
@@ -852,6 +881,7 @@ void Engine::Impl::fillState( ConstBodyID body, bool shadow, BodyState& s ) cons
    s.aabbMax         = Vec3d{ { double( box[3] ), double( box[4] ), double( box[5] ) } };
    s.fixed           = body->isFixed();
    s.shadow          = shadow;
+   s.wall            = isWallBody( body );
 }
 //*************************************************************************************************
 
@@ -1864,6 +1894,164 @@ BodyId Engine::createPlane( const Vec3d& normal, double offset, MaterialId mater
    plane->setFixed( true );
    impl_->prepared_ = false;
    return plane->getSystemID();
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Creates a fixed cylinder wall (inner = false: a solid cylinder, bodies live outside,
+ *        e.g. the bob of a Couette cell; inner = true: an inner cylinder, bodies live inside).
+ */
+BodyId Engine::Impl::createCylinder( const char* function, bool inner, const Vec3d& centre,
+                                     const Vec3d& axis, double radius, double length,
+                                     MaterialId material, std::uint64_t userId )
+{
+   requireNoExclusiveSection( function );
+   requireSingleProcess( function, "cylinder walls" );
+   if( material >= Material::count() )
+      throw std::invalid_argument( where( function ) + "invalid material handle" );
+   if( !allFinite( centre ) || !allFinite( axis ) || !finiteReal( radius ) || !finiteReal( length ) )
+      throw std::invalid_argument( where( function ) + "the cylinder is not finite" );
+   if( !( radius > 0.0 ) || !( length > 0.0 ) )
+      throw std::invalid_argument( where( function ) + "the radius and the length must be positive" );
+   const real ax( axis[0] ), ay( axis[1] ), az( axis[2] );
+   const real sq( ax*ax + ay*ay + az*az );
+   if( !( sq >= std::numeric_limits<real>::min() && sq <= std::numeric_limits<real>::max() ) )
+      throw std::invalid_argument( where( function ) + "the cylinder axis cannot be normalized in "
+                                   "pe::real (zero, too small or too large)" );
+   const real len( std::sqrt( sq ) );
+   const Vec3 unit( ax / len, ay / len, az / len );
+
+   // pe's cylinders have their axis along the body's local x axis: the orientation rotates the
+   // x axis onto the given axis (about x cross axis; an axis opposite to x turns about z)
+   Quat q;
+   if( unit[0] < real(0) && unit[1] == real(0) && unit[2] == real(0) ) {
+      q = Quat( real(0), real(0), real(0), real(1) );
+   }
+   else if( !( unit[0] == real(1) && unit[1] == real(0) && unit[2] == real(0) ) ) {
+      const Vec3 rotAxis( real(0), -unit[2], unit[1] );
+      const real angle( std::acos( std::max( real(-1), std::min( real(1), unit[0] ) ) ) );
+      q = Quat( rotAxis.getNormalized(), angle );
+   }
+
+   BodyID body( nullptr );
+   if( inner ) {
+      InnerCylinderID c( pe::createInnerCylinder( static_cast<id_t>( userId ), toPe( centre ),
+                                                  real( radius ), real( length ),
+                                                  static_cast<MaterialID>( material ) ) );
+      body = c;
+   }
+   else {
+      CylinderID c( pe::createCylinder( static_cast<id_t>( userId ), toPe( centre ),
+                                        real( radius ), real( length ),
+                                        static_cast<MaterialID>( material ) ) );
+      body = c;
+   }
+   body->setFixed( true );
+   body->setOrientation( q );
+   cylinderWalls()[body->getSystemID()] = unit;
+   prepared_ = false;
+   return body->getSystemID();
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Creates a fixed solid cylinder as a wall (bodies live outside it).
+ *
+ * \param centre The centre of the cylinder.
+ * \param axis The direction of its axis (need not be normalized, must not be zero).
+ * \param radius The radius (> 0).
+ * \param length The length along the axis (> 0).
+ * \param material The material.
+ * \param userId The user id.
+ * \return The system id.
+ * \exception std::invalid_argument Invalid material, a non-finite value, a radius or length
+ *            that is not positive, an axis that cannot be normalized.
+ * \exception std::runtime_error On more than one process (not implemented yet).
+ * \exception std::logic_error Inside an exclusive section.
+ *
+ * A wall in the sense of BodyState::wall: fixed, never coupled to a fluid by the caller. pe
+ * detects its contacts with spheres (GJK/EPA); pe's lubrication add-on has no sphere-cylinder
+ * pair (its pre-contacts exist for sphere-sphere and sphere-plane pairs only). It may rotate
+ * about its axis (setWallRotation()).
+ */
+BodyId Engine::createCylinderWall( const Vec3d& centre, const Vec3d& axis, double radius,
+                                   double length, MaterialId material, std::uint64_t userId )
+{
+   return impl_->createCylinder( "createCylinderWall", false, centre, axis, radius, length,
+                                 material, userId );
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Creates a fixed inner cylinder as a wall: a closed cylindrical container (lateral
+ *        surface and both end caps), bodies live inside.
+ *
+ * Parameters and exceptions as createCylinderWall(). pe detects its contacts with spheres
+ * analytically (MaxContacts::collideSphereInnerCylinder()); it also creates contacts at a
+ * positive gap below pe's wallThreshold.
+ */
+BodyId Engine::createInnerCylinderWall( const Vec3d& centre, const Vec3d& axis, double radius,
+                                        double length, MaterialId material, std::uint64_t userId )
+{
+   return impl_->createCylinder( "createInnerCylinderWall", true, centre, axis, radius, length,
+                                 material, userId );
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Prescribes the rotation of a cylinder wall about its axis.
+ *
+ * \param wall A wall created by createCylinderWall() or createInnerCylinderWall().
+ * \param angularSpeed The angular speed Omega about the axis given at creation (right-handed).
+ * \return void
+ * \exception std::invalid_argument No such local body, not a cylinder wall (planes cannot
+ *            rotate), or a speed that is not finite (also in pe::real).
+ * \exception std::runtime_error pe is built without MOBILE_INFINITE (a fixed body would
+ *            ignore the velocity).
+ * \exception std::logic_error Inside an exclusive section.
+ *
+ * The wall keeps its infinite mass; it gets the angular velocity Omega times the unit axis and
+ * no linear velocity, which pe uses as the surface velocity of the wall in its contacts (and in
+ * its friction): a contact point p moves with Omega axis x (p - centre). pe integrates the
+ * wall's orientation with it in every step (the shape is invariant under this rotation; the
+ * orientation is state that writeCheckpoint() records for fixed bodies and readCheckpoint()
+ * restores, so a restart continues bit for bit). Omega = 0 stops the wall.
+ */
+void Engine::setWallRotation( BodyId wall, double angularSpeed )
+{
+   const char* const function( "setWallRotation" );
+   requireNoExclusiveSection( function );
+   const BodyID body( impl_->findLocal( function, wall ) );
+   const auto it( cylinderWalls().find( body->getSystemID() ) );
+   if( it == cylinderWalls().end() || !body->isFixed() )
+      throw std::invalid_argument( where( function ) + "body " + idString( wall ) + " is not a "
+                                   "cylinder wall (createCylinderWall(), createInnerCylinderWall())" );
+   if( !finiteReal( angularSpeed ) )
+      throw std::invalid_argument( where( function ) + "the angular speed is not finite" );
+#if !( defined( MOBILE_INFINITE ) && MOBILE_INFINITE )
+   throw std::runtime_error( where( function ) + "pe is built without MOBILE_INFINITE "
+                             "(PE_MOBILE_INFINITE=OFF): a fixed body ignores a velocity" );
+#else
+   body->setLinearVel( Vec3( 0, 0, 0 ) );
+   body->setAngularVel( it->second * real( angularSpeed ) );
+   impl_->prepared_ = false;
+#endif
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Returns whether a local body is a wall (BodyState::wall).
+ *
+ * \exception std::invalid_argument No such local body.
+ */
+bool Engine::isWall( BodyId id ) const
+{
+   return isWallBody( impl_->findLocal( "isWall", id ) );
 }
 //*************************************************************************************************
 

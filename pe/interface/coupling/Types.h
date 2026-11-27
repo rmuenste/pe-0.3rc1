@@ -130,7 +130,8 @@ enum class ShapeKind {
    cylinder,      //!< pe::Cylinder.
    triangleMesh,  //!< pe::TriangleMesh.
    plane,         //!< pe::Plane (infinite).
-   other          //!< Anything else: unions, inner cylinders, inner meshes.
+   innerCylinder, //!< pe::InnerCylinder: a closed cylindrical container, bodies live inside.
+   other          //!< Anything else: unions, inner meshes.
 };
 //*************************************************************************************************
 
@@ -298,6 +299,8 @@ struct BodyState
    Vec3d         aabbMax;          //!< Upper corner of the axis-aligned bounding box.
    bool          fixed;            //!< Whether the body is fixed (infinite mass).
    bool          shadow;           //!< Whether this is a shadow copy of a remote body (MPI only).
+   bool          wall;             //!< Whether the body is a wall: a plane, an inner cylinder, or
+                                   //!< a cylinder created by Engine::createCylinderWall().
 };
 //*************************************************************************************************
 

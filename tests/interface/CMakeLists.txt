@@ -1272,6 +1272,26 @@ if(NOT PE_USE_MPI)
       LABELS "unit;serial;interface;coupling;lubrication")
   endif()
 
+  # Cylinder walls (a bob and an inner cylinder): creation, the wall flag, the refusals, hard
+  # contact with the wall at rest and rotating (lateral surfaces and an end cap), a restart with
+  # a rotating bob bit for bit. HardContactAndFluid (the solver of the FEAT coupling).
+  add_executable(pe_coupling_walls_test pe_coupling_walls_test.cpp)
+  target_link_libraries(pe_coupling_walls_test PRIVATE pe_static_lubstage_fluid)
+  add_test(NAME pe-coupling-walls-api COMMAND pe_coupling_walls_test api)
+  add_test(NAME pe-coupling-walls-contact COMMAND pe_coupling_walls_test contact)
+  set_tests_properties(pe-coupling-walls-api pe-coupling-walls-contact PROPERTIES
+    LABELS "integration;serial;interface;coupling")
+  set(coupling_walls_cp ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_walls.cp)
+  set(coupling_walls_ref ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_walls_ref.txt)
+  add_test(NAME pe-coupling-walls-cpwrite
+           COMMAND pe_coupling_walls_test cpwrite ${coupling_walls_cp} ${coupling_walls_ref})
+  set_tests_properties(pe-coupling-walls-cpwrite PROPERTIES
+    LABELS "integration;serial;interface;coupling" FIXTURES_SETUP coupling_walls)
+  add_test(NAME pe-coupling-walls-cpread
+           COMMAND pe_coupling_walls_test cpread ${coupling_walls_cp} ${coupling_walls_ref})
+  set_tests_properties(pe-coupling-walls-cpread PROPERTIES
+    LABELS "integration;serial;interface;coupling" FIXTURES_REQUIRED coupling_walls)
+
   # Point classification: analytic, spatial index with the grid asserted active, ownership rule,
   # after motion with refresh; the legacy extern "C" queries give the same owners.
   add_executable(pe_coupling_classification_test pe_coupling_classification_test.cpp)

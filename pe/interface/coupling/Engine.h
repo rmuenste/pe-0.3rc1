@@ -311,6 +311,14 @@ public:
                               std::uint64_t userId = 0 );
    BodyId     createPlane   ( const Vec3d& normal, double offset, MaterialId material,
                               std::uint64_t userId = 0 );
+   BodyId     createCylinderWall     ( const Vec3d& centre, const Vec3d& axis, double radius,
+                                       double length, MaterialId material,
+                                       std::uint64_t userId = 0 );
+   BodyId     createInnerCylinderWall( const Vec3d& centre, const Vec3d& axis, double radius,
+                                       double length, MaterialId material,
+                                       std::uint64_t userId = 0 );
+   void       setWallRotation        ( BodyId wall, double angularSpeed );
+   bool       isWall                 ( BodyId id ) const;
    //@}
    //**********************************************************************************************
 
