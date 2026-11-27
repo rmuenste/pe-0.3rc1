@@ -8,6 +8,8 @@
 #include <pe/core/lubrication/Params.h>
 
 #include <algorithm>
+#include <cmath>
+#include <sstream>
 
 namespace pe {
 namespace lubrication {
@@ -174,6 +176,115 @@ real aabbPadding( real bodyRadius )
 
    return padding;
 }
+
+//*************************************************************************************************
+/*!\brief Returns the parameters currently installed (the hysteresis half-widths as stored:
+ *        zero while the add-on is disabled).
+ */
+ParameterSet currentParameters()
+{
+   ParameterSet set;
+   set.enabled          = detail::enabledFlag;
+   set.model            = model;
+   set.scheme           = scheme;
+   set.tangential       = tangential;
+   set.twisting         = twisting;
+   set.slipCorrection   = slipCorrection;
+   set.resistSeparation = resistSeparation;
+   set.wallTerms        = wallTerms;
+   set.aabbInflation    = aabbInflation;
+   set.epsCritical      = epsCritical;
+   set.cutoffFactor     = cutoffFactor;
+   set.absoluteCutoff   = lubricationThresh;
+   set.meshClampFactor  = meshClampFactor;
+   set.meshDx           = meshDx;
+   set.minGap           = minGap;
+   set.alphaImpulseCap  = alphaImpulseCap;
+   set.contactHysteresisDelta     = contactHystDelta;
+   set.lubricationHysteresisDelta = lubricationHystDelta;
+   return set;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Checks a parameter set; returns an empty string if it is valid, else the reason.
+ *
+ * Every real must be finite; model and scheme must be known; cutoffFactor, meshClampFactor,
+ * meshDx, epsCritical and both hysteresis half-widths must not be negative; minGap and
+ * alphaImpulseCap must be positive; with cutoffFactor = 0 (legacy absolute cutoff) the
+ * absolute cutoff must be positive.
+ */
+std::string checkParameters( const ParameterSet& set )
+{
+   std::ostringstream oss;
+   const auto reals = { std::make_pair( "epsCritical", set.epsCritical ),
+                        std::make_pair( "cutoffFactor", set.cutoffFactor ),
+                        std::make_pair( "absoluteCutoff", set.absoluteCutoff ),
+                        std::make_pair( "meshClampFactor", set.meshClampFactor ),
+                        std::make_pair( "meshDx", set.meshDx ),
+                        std::make_pair( "minGap", set.minGap ),
+                        std::make_pair( "alphaImpulseCap", set.alphaImpulseCap ),
+                        std::make_pair( "contactHysteresisDelta", set.contactHysteresisDelta ),
+                        std::make_pair( "lubricationHysteresisDelta", set.lubricationHysteresisDelta ) };
+   for( const auto& r : reals ) {
+      if( !std::isfinite( r.second ) ) {
+         oss << "the lubrication parameter " << r.first << " is not finite";
+         return oss.str();
+      }
+   }
+   for( const auto& r : reals ) {
+      if( r.second < real(0) ) {
+         oss << "the lubrication parameter " << r.first << " is negative (" << r.second << ")";
+         return oss.str();
+      }
+   }
+   if( set.model < 0 || set.model > 2 )
+      oss << "unknown lubrication model " << set.model;
+   else if( set.scheme < 0 || set.scheme > 1 )
+      oss << "unknown lubrication integration scheme " << set.scheme;
+   else if( !( set.minGap > real(0) ) )
+      oss << "the lubrication gap floor minGap must be positive";
+   else if( !( set.alphaImpulseCap > real(0) ) )
+      oss << "the lubrication impulse cap factor alphaImpulseCap must be positive";
+   else if( set.cutoffFactor == real(0) && !( set.absoluteCutoff > real(0) ) )
+      oss << "with cutoffFactor = 0 (the legacy absolute cutoff) the absolute cutoff must be "
+             "positive";
+   return oss.str();
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Installs a parameter set (unchecked: call checkParameters() first).
+ *
+ * The hysteresis half-widths are lubrication blend bands that widen the hard-contact weight;
+ * with the add-on disabled they are installed as exactly zero, so that the shared detection
+ * path stays bit for bit that of a run without lubrication.
+ */
+void applyParameters( const ParameterSet& set )
+{
+   setEnabled( set.enabled );
+   setModel( set.model );
+   setScheme( set.scheme );
+   setTangential( set.tangential );
+   setTwisting( set.twisting );
+   setSlipCorrection( set.slipCorrection );
+   setResistSeparation( set.resistSeparation );
+   setWallTerms( set.wallTerms );
+   setAabbInflation( set.aabbInflation );
+   setEpsCritical( set.epsCritical );
+   setCutoffFactor( set.cutoffFactor );
+   setLubricationThreshold( set.absoluteCutoff );
+   setMeshClampFactor( set.meshClampFactor );
+   setMeshDx( set.meshDx );
+   setMinGap( set.minGap );
+   setAlphaImpulseCap( set.alphaImpulseCap );
+   setContactHysteresisDelta( set.enabled ? set.contactHysteresisDelta : real(0) );
+   setLubricationHysteresisDelta( set.enabled ? set.lubricationHysteresisDelta : real(0) );
+}
+//*************************************************************************************************
+
 
 real getShadowCopyMargin()
 {

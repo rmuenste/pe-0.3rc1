@@ -287,6 +287,8 @@ public:
                                                      // (velocity sync); no effect on one
    void  setSplitImpulse      ( bool enable );
    bool  splitImpulse         () const;
+   void  configureLubrication ( const LubricationConfig& config );
+   LubricationConfig lubrication() const;
    //@}
    //**********************************************************************************************
 

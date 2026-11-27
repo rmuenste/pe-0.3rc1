@@ -55,6 +55,7 @@
 #include <pe/core.h>
 #include <pe/core/ExclusiveSection.h>
 #include <pe/core/GlobalSection.h>
+#include <pe/core/lubrication/LubricationModel.h>
 #include <pe/core/lubrication/Params.h>
 #include <pe/interface/coupling/Engine.h>
 #include <pe/system/SleepMode.h>
@@ -1445,6 +1446,136 @@ bool Engine::splitImpulse() const
    bool enabled( false );
    detail::tryGetSplitImpulse( *theCollisionSystem(), enabled );
    return enabled;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Selects and parameterises pe's lubrication add-on.
+ *
+ * \param config The configuration (see LubricationConfig).
+ * \return void
+ * \exception std::runtime_error A model other than off with a solver that does not run pe's
+ *            lubrication stage (Setting::lubrication), or a model other than off on more than
+ *            one process (not implemented yet: pe's shadow-copy margin and the reach rules).
+ * \exception std::logic_error The world holds a body already, or inside an exclusive section.
+ * \exception std::invalid_argument A parameter pe's native setup refuses as well
+ *            (pe::lubrication::checkParameters(): a non-finite or negative value, a gap floor or
+ *            impulse cap that is not positive, a legacy cutoff that is not positive), a value
+ *            that is not finite in pe::real, or a positive meshClampFactor without a positive
+ *            meshWidth (the clamp would silently be disarmed).
+ *
+ * A setup call: it must come before the first body (also before planes) is created, because pe
+ * pads the detection boxes of the bodies by the lubrication band when it files them. The add-on
+ * acts in every pe step (also in every substep of advance()) on the sphere-sphere and
+ * sphere-plane pairs in the band; its impulses are pe's own (nothing passes through
+ * applyLoads()). The parameters live in pe's process-wide lubrication store, like pe's native
+ * setup (applyOptionalLubricationParams()), whose checks and installation it shares; a later
+ * Engine handle of the same process keeps them. With the model off the add-on is disabled and
+ * its blend bands are zero, so pe's results are those of a world that was never configured. The
+ * dynamic viscosity is the one of setFluidViscosity(). pe keeps no lubrication state between
+ * steps (the per-contact data live for one step), so a checkpoint needs none.
+ */
+void Engine::configureLubrication( const LubricationConfig& config )
+{
+   const char* const function( "configureLubrication" );
+   requireNoExclusiveSection( function );
+   const bool enabled( config.model != LubricationModel::off );
+   if( enabled ) {
+      requireSetting( function, Setting::lubrication, "the solver does not run pe's lubrication "
+                      "stage, so no lubrication force would be applied" );
+      requireSingleProcess( function, "lubrication" );
+   }
+   if( theCollisionSystem()->getBodyStorage().size() != 0 )
+      throw std::logic_error( where( function ) + "the world holds bodies already; configure "
+                              "lubrication before the first body is created (pe pads the "
+                              "detection boxes by the lubrication band when it files a body)" );
+   const double values[] = { config.cutoffFactor, config.absoluteCutoff, config.meshWidth,
+                             config.meshClampFactor, config.epsCritical, config.minGap,
+                             config.alphaImpulseCap, config.lubricationBlendHalfWidth,
+                             config.contactBlendHalfWidth };
+   for( double v : values )
+      if( !finiteReal( v ) )
+         throw std::invalid_argument( where( function ) + "a lubrication parameter is not finite "
+                                      "(also after conversion to pe::real)" );
+   if( config.meshClampFactor > 0.0 && !( config.meshWidth > 0.0 ) )
+      throw std::invalid_argument( where( function ) + "a positive meshClampFactor needs a "
+                                   "positive meshWidth (the mesh clamp would be disarmed)" );
+
+   lubrication::ParameterSet set;
+   set.enabled = enabled;
+   switch( config.model ) {
+      case LubricationModel::off:           set.model = lubrication::modelKroupa2016;    break;
+      case LubricationModel::kroupaDeficit: set.model = lubrication::modelKroupaDeficit; break;
+      case LubricationModel::kroupa2016:    set.model = lubrication::modelKroupa2016;    break;
+      case LubricationModel::legacy:        set.model = lubrication::modelLegacy;        break;
+      default: throw std::invalid_argument( where( function ) + "unknown lubrication model" );
+   }
+   switch( config.scheme ) {
+      case LubricationScheme::semiImplicit:   set.scheme = lubrication::schemeSemiImplicit;   break;
+      case LubricationScheme::explicitCapped: set.scheme = lubrication::schemeExplicitCapped; break;
+      default: throw std::invalid_argument( where( function ) + "unknown lubrication scheme" );
+   }
+   set.tangential       = config.tangential;
+   set.twisting         = config.twisting;
+   set.slipCorrection   = config.slipCorrection;
+   set.resistSeparation = config.resistSeparation;
+   set.wallTerms        = config.wallTerms;
+   set.aabbInflation    = config.aabbInflation;
+   set.epsCritical      = real( config.epsCritical );
+   set.cutoffFactor     = real( config.cutoffFactor );
+   set.absoluteCutoff   = real( config.absoluteCutoff );
+   set.meshClampFactor  = real( config.meshClampFactor );
+   set.meshDx           = real( config.meshWidth );
+   set.minGap           = real( config.minGap );
+   set.alphaImpulseCap  = real( config.alphaImpulseCap );
+   set.contactHysteresisDelta     = real( config.contactBlendHalfWidth );
+   set.lubricationHysteresisDelta = real( config.lubricationBlendHalfWidth );
+   const std::string error( lubrication::checkParameters( set ) );
+   if( !error.empty() )
+      throw std::invalid_argument( where( function ) + error );
+   lubrication::applyParameters( set );
+   impl_->prepared_ = false;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Returns the lubrication configuration installed in pe's process-wide store.
+ *
+ * \return The configuration; the model is off while the add-on is disabled (then the blend
+ *         half-widths read 0, as installed).
+ */
+LubricationConfig Engine::lubrication() const
+{
+   const lubrication::ParameterSet set( lubrication::currentParameters() );
+   LubricationConfig config;
+   if( !set.enabled )
+      config.model = LubricationModel::off;
+   else if( set.model == lubrication::modelKroupaDeficit )
+      config.model = LubricationModel::kroupaDeficit;
+   else if( set.model == lubrication::modelLegacy )
+      config.model = LubricationModel::legacy;
+   else
+      config.model = LubricationModel::kroupa2016;
+   config.scheme = ( set.scheme == lubrication::schemeExplicitCapped )
+                   ? LubricationScheme::explicitCapped : LubricationScheme::semiImplicit;
+   config.cutoffFactor    = double( set.cutoffFactor );
+   config.absoluteCutoff  = double( set.absoluteCutoff );
+   config.meshWidth       = double( set.meshDx );
+   config.meshClampFactor = double( set.meshClampFactor );
+   config.epsCritical     = double( set.epsCritical );
+   config.minGap          = double( set.minGap );
+   config.alphaImpulseCap = double( set.alphaImpulseCap );
+   config.lubricationBlendHalfWidth = double( set.lubricationHysteresisDelta );
+   config.contactBlendHalfWidth     = double( set.contactHysteresisDelta );
+   config.tangential       = set.tangential;
+   config.twisting         = set.twisting;
+   config.slipCorrection   = set.slipCorrection;
+   config.resistSeparation = set.resistSeparation;
+   config.wallTerms        = set.wallTerms;
+   config.aabbInflation    = set.aabbInflation;
+   return config;
 }
 //*************************************************************************************************
 

@@ -124,36 +124,40 @@ inline void applyOptionalLubricationParams(CollisionSystemT& cs, const Simulatio
         "lubricationEnabled_ to false.");
   }
 
-  lubrication::setEnabled(enabled);
-  lubrication::setModel(config.getLubricationModel() == "legacy"
-                            ? lubrication::modelLegacy
-                            : config.getLubricationModel() == "kroupaDeficit"
-                                  ? lubrication::modelKroupaDeficit
-                                  : lubrication::modelKroupa2016);
-  lubrication::setScheme(config.getLubricationIntegration() == "explicit-capped"
-                             ? lubrication::schemeExplicitCapped
-                             : lubrication::schemeSemiImplicit);
-  lubrication::setTangential(config.getLubricationTangential());
-  lubrication::setTwisting(config.getLubricationTwisting());
-  lubrication::setSlipCorrection(config.getLubricationSlipCorrection());
-  lubrication::setResistSeparation(config.getLubricationOnSeparation());
-  lubrication::setWallTerms(config.getLubricationWallTerms());
-  lubrication::setEpsCritical(config.getLubricationEpsCritical());
-  lubrication::setCutoffFactor(config.getLubricationCutoffFactor());
-  lubrication::setMeshClampFactor(config.getLubricationMeshClampFactor());
-  lubrication::setAabbInflation(config.getLubricationAabbInflation());
-  lubrication::setMinGap(config.getMinEpsLub());
-  lubrication::setAlphaImpulseCap(config.getAlphaImpulseCap());
-
-  // The hysteresis half-widths are lubrication BLEND bands: they widen the hard-contact
-  // weight from a step into a ramp. With lubrication off they must be exactly zero, or
-  // the shared detection path would stop being bitwise-identical to a no-lubrication
-  // build (Gate G0). Pushed only when the add-on is active.
-  lubrication::setContactHysteresisDelta(enabled ? config.getContactHysteresisDelta()
-                                                 : real(0));
-  lubrication::setLubricationHysteresisDelta(
-      enabled ? config.getLubricationHysteresisDelta() : real(0));
-
+  // One parameter set, checked and installed by the code the typed coupling API uses too
+  // (pe::lubrication::checkParameters()/applyParameters()). The mesh width and the legacy
+  // absolute cutoff are not deck keys: they keep their current values (set_lubrication_mesh_dx()
+  // and set_lubrication_threshold() push them). A deck that enables the add-on with invalid
+  // values is refused; a disabled deck is installed unchecked, as before.
+  lubrication::ParameterSet set = lubrication::currentParameters();
+  set.enabled = enabled;
+  set.model = config.getLubricationModel() == "legacy"
+                  ? lubrication::modelLegacy
+                  : config.getLubricationModel() == "kroupaDeficit"
+                        ? lubrication::modelKroupaDeficit
+                        : lubrication::modelKroupa2016;
+  set.scheme = config.getLubricationIntegration() == "explicit-capped"
+                   ? lubrication::schemeExplicitCapped
+                   : lubrication::schemeSemiImplicit;
+  set.tangential = config.getLubricationTangential();
+  set.twisting = config.getLubricationTwisting();
+  set.slipCorrection = config.getLubricationSlipCorrection();
+  set.resistSeparation = config.getLubricationOnSeparation();
+  set.wallTerms = config.getLubricationWallTerms();
+  set.epsCritical = config.getLubricationEpsCritical();
+  set.cutoffFactor = config.getLubricationCutoffFactor();
+  set.meshClampFactor = config.getLubricationMeshClampFactor();
+  set.aabbInflation = config.getLubricationAabbInflation();
+  set.minGap = config.getMinEpsLub();
+  set.alphaImpulseCap = config.getAlphaImpulseCap();
+  set.contactHysteresisDelta = config.getContactHysteresisDelta();
+  set.lubricationHysteresisDelta = config.getLubricationHysteresisDelta();
+  if (enabled) {
+    const std::string error = lubrication::checkParameters(set);
+    if (!error.empty())
+      throw std::invalid_argument("lubricationEnabled_ is true, but " + error);
+  }
+  lubrication::applyParameters(set);
   // Expert mode: with inflation off, coarse detection may miss pairs entering the
   // lubrication band between updates. Legitimate when the cutoff is small, but loud.
   if (enabled && !config.getLubricationAabbInflation()) {

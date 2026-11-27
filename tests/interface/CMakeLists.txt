@@ -1238,6 +1238,40 @@ if(NOT PE_USE_MPI)
   add_test(NAME pe-coupling-world COMMAND pe_coupling_world_test)
   set_tests_properties(pe-coupling-world PROPERTIES LABELS "unit;serial;interface;coupling")
 
+  # Lubrication through Engine::configureLubrication(): the API and pe's native setup give the
+  # same trajectory bit for bit, slower approaches than off, the refusals; a solver without the
+  # lubrication stage refuses an enabled model.
+  add_executable(pe_coupling_lubrication_test pe_coupling_lubrication_test.cpp)
+  target_link_libraries(pe_coupling_lubrication_test PRIVATE pe_static_lubstage_fluid)
+  if(PE_USE_JSON)
+    target_compile_definitions(pe_coupling_lubrication_test PRIVATE PE_COUPLING_TEST_NATIVE=1)
+  endif()
+  set(coupling_lub_api ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_lubrication_api.txt)
+  set(coupling_lub_off ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_lubrication_off.txt)
+  add_test(NAME pe-coupling-lubrication-api
+           COMMAND pe_coupling_lubrication_test api ${coupling_lub_api})
+  add_test(NAME pe-coupling-lubrication-off
+           COMMAND pe_coupling_lubrication_test off ${coupling_lub_off})
+  set_tests_properties(pe-coupling-lubrication-api pe-coupling-lubrication-off PROPERTIES
+    LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_SETUP coupling_lub)
+  if(PE_USE_JSON)
+    add_test(NAME pe-coupling-lubrication-native
+             COMMAND pe_coupling_lubrication_test native ${coupling_lub_api} ${coupling_lub_off})
+    set_tests_properties(pe-coupling-lubrication-native PROPERTIES
+      LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_REQUIRED coupling_lub)
+  endif()
+  add_test(NAME pe-coupling-lubrication-refuse COMMAND pe_coupling_lubrication_test refuse)
+  set_tests_properties(pe-coupling-lubrication-refuse PROPERTIES
+    LABELS "unit;serial;interface;coupling;lubrication")
+  if(NOT coupling_default_solver STREQUAL "pe::response::HardContactAndFluid" AND
+     NOT coupling_default_solver STREQUAL "pe::response::HardContactSemiImplicitTimesteppingSolvers")
+    add_executable(pe_coupling_lubrication_nostage_test pe_coupling_lubrication_test.cpp)
+    target_link_libraries(pe_coupling_lubrication_nostage_test PRIVATE pe_static)
+    add_test(NAME pe-coupling-lubrication-nostage COMMAND pe_coupling_lubrication_nostage_test nostage)
+    set_tests_properties(pe-coupling-lubrication-nostage PROPERTIES
+      LABELS "unit;serial;interface;coupling;lubrication")
+  endif()
+
   # Point classification: analytic, spatial index with the grid asserted active, ownership rule,
   # after motion with refresh; the legacy extern "C" queries give the same owners.
   add_executable(pe_coupling_classification_test pe_coupling_classification_test.cpp)

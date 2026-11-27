@@ -24,6 +24,7 @@
 #define _PE_CORE_LUBRICATION_PARAMS_H_
 
 #include <pe/system/Precision.h>
+#include <string>
 
 namespace pe {
 namespace lubrication {
@@ -176,6 +177,41 @@ real aabbPadding( real bodyRadius );
 // process boundary (HalfSpace::intersectsWith adds it to the overlap test).
 real getShadowCopyMargin();
 void setShadowCopyMargin( real margin );
+
+
+//*************************************************************************************************
+/*!\brief The complete set of runtime lubrication parameters, as one value.
+ *
+ * Shared by the native setup (applyOptionalLubricationParams() in
+ * pe/interface/support/optional_collision_params.h) and the typed coupling API
+ * (pe::coupling::Engine::configureLubrication()): both check a set with checkParameters() and
+ * install it with applyParameters(), so the two paths validate and store alike.
+ */
+struct ParameterSet {
+   bool enabled            = false;
+   int  model              = 0;          //!< ModelKind (LubricationModel.h).
+   int  scheme             = 0;          //!< SchemeKind (LubricationModel.h).
+   bool tangential         = true;
+   bool twisting           = true;
+   bool slipCorrection     = true;
+   bool resistSeparation   = true;
+   bool wallTerms          = true;
+   bool aabbInflation      = true;
+   real epsCritical        = real(0.1);
+   real cutoffFactor       = real(0.5);
+   real absoluteCutoff     = real(1E-2);  //!< getLubricationThreshold().
+   real meshClampFactor    = real(0);
+   real meshDx             = real(0);
+   real minGap             = real(1e-8);
+   real alphaImpulseCap    = real(1);
+   real contactHysteresisDelta     = real(1e-9);
+   real lubricationHysteresisDelta = real(1e-3);
+};
+
+ParameterSet currentParameters();
+std::string  checkParameters( const ParameterSet& set );
+void         applyParameters( const ParameterSet& set );
+//*************************************************************************************************
 
 } // namespace lubrication
 } // namespace pe

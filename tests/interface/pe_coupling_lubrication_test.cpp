@@ -1,0 +1,273 @@
+//=================================================================================================
+/*!
+ *  \file pe_coupling_lubrication_test.cpp
+ *  \brief Lubrication through the typed coupling API (Engine::configureLubrication())
+ *
+ *  Scenario (one process): spheres A and B (radius 0.05, density 1000) at z = 1 with a gap
+ *  of 0.001, approaching each other at 0.01 each; sphere C 0.0005 above the plane z = 0 at
+ *  y = 1, approaching it at 0.01. No gravity, viscosity 1, 30 steps of 1e-3. The deficit model
+ *  with a mesh width of 0.02 and a mesh clamp factor of 1 (outer cutoff min(0.5 a, 0.02)).
+ *
+ *  Modes:
+ *   - api <file>: configured through the API; writes the states of every step (hexadecimal).
+ *   - off <file>: configured off through the API; writes the states.
+ *   - native <api file> <off file>: configured natively (SimulationConfig and
+ *     applyOptionalLubricationParams(), the mesh width through setMeshDx()); the states must
+ *     equal those of the api run bit for bit, and with lubrication both pairs must approach
+ *     more slowly than in the off run.
+ *   - refuse: the refusals (invalid values, a mesh clamp without a mesh width, a body exists),
+ *     the store unchanged after each, the getter, buildInfo() and isSupported().
+ *   - nostage: linked with a solver without the lubrication stage: isSupported() is false and
+ *     an enabled model is refused, off is accepted.
+ */
+//=================================================================================================
+
+#include <pe/core.h>
+#include <pe/interface/coupling/BuildInfo.h>
+#include <pe/interface/coupling/Engine.h>
+#if PE_COUPLING_TEST_NATIVE
+#include <pe/config/SimulationConfig.h>
+#include <pe/interface/support/optional_collision_params.h>
+#endif
+
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "pe_coupling_test_util.h"
+
+using coupling_test::expect;
+using coupling_test::expectThrows;
+namespace pc = pe::coupling;
+
+static const pc::Vec3d zero{ { 0.0, 0.0, 0.0 } };
+
+
+//*************************************************************************************************
+/*!\brief The API configuration of the scenario.
+ */
+static pc::LubricationConfig scenarioConfig()
+{
+   pc::LubricationConfig config;
+   config.model = pc::LubricationModel::kroupaDeficit;
+   config.meshWidth = 0.02;
+   config.meshClampFactor = 1.0;
+   return config;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Runs the scenario; returns one line per step (hexadecimal positions and velocities).
+ */
+static std::vector<std::string> run( pc::Engine& engine )
+{
+   engine.setGravity( zero );
+   engine.setFluidViscosity( 1.0 );
+   const pc::MaterialId mat( engine.createMaterial( "lubTest", 1000.0, 0.0, 0.1, 0.1 ) );
+   engine.createPlane( pc::Vec3d{ { 0.0, 0.0, 1.0 } }, 0.0, mat, 100 );
+   const pc::BodyId a( engine.createSphere( pc::Vec3d{ { -0.0505, 0.0, 1.0 } }, 0.05, mat, 1 ) );
+   const pc::BodyId b( engine.createSphere( pc::Vec3d{ { 0.0505, 0.0, 1.0 } }, 0.05, mat, 2 ) );
+   const pc::BodyId c( engine.createSphere( pc::Vec3d{ { 0.0, 1.0, 0.0505 } }, 0.05, mat, 3 ) );
+   const pc::Quatd unit{ { 1.0, 0.0, 0.0, 0.0 } };
+   engine.setKinematicState( a, pc::KinematicState{ engine.state( a ).position, unit,
+                                                    pc::Vec3d{ { 0.01, 0.0, 0.0 } }, zero } );
+   engine.setKinematicState( b, pc::KinematicState{ engine.state( b ).position, unit,
+                                                    pc::Vec3d{ { -0.01, 0.0, 0.0 } }, zero } );
+   engine.setKinematicState( c, pc::KinematicState{ engine.state( c ).position, unit,
+                                                    pc::Vec3d{ { 0.0, 0.0, -0.01 } }, zero } );
+   std::vector<std::string> lines;
+   for( int step=0; step<30; ++step ) {
+      engine.advance( 1.0e-3 );
+      std::ostringstream oss;
+      oss << step;
+      for( pc::BodyId id : { a, b, c } ) {
+         const pc::BodyState s( engine.state( id ) );
+         for( int k=0; k<3; ++k ) oss << ' ' << std::hexfloat << s.position[k];
+         for( int k=0; k<3; ++k ) oss << ' ' << std::hexfloat << s.linearVelocity[k];
+         for( int k=0; k<3; ++k ) oss << ' ' << std::hexfloat << s.angularVelocity[k];
+      }
+      lines.push_back( oss.str() );
+   }
+   return lines;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Reads a file of lines.
+ */
+static std::vector<std::string> readLines( const std::string& file )
+{
+   std::ifstream in( file.c_str() );
+   std::vector<std::string> lines;
+   std::string l;
+   while( std::getline( in, l ) ) lines.push_back( l );
+   return lines;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief The gaps of the last line: A-B surface gap and C above the plane.
+ */
+static void gaps( const std::string& line, double& ab, double& cz )
+{
+   std::istringstream iss( line );
+   int step( 0 );
+   iss >> step;
+   std::vector<double> v;
+   std::string tok;
+   while( iss >> tok ) v.push_back( std::strtod( tok.c_str(), nullptr ) );
+   ab = ( v.size() == 27 ) ? v[9] - v[0] - 0.1 : 0.0;   // xB - xA - 2 r
+   cz = ( v.size() == 27 ) ? v[20] - 0.05 : 0.0;        // zC - r
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Whether two configurations are equal field by field.
+ */
+static bool same( const pc::LubricationConfig& x, const pc::LubricationConfig& y )
+{
+   return x.model == y.model && x.scheme == y.scheme && x.cutoffFactor == y.cutoffFactor &&
+          x.absoluteCutoff == y.absoluteCutoff && x.meshWidth == y.meshWidth &&
+          x.meshClampFactor == y.meshClampFactor && x.epsCritical == y.epsCritical &&
+          x.minGap == y.minGap && x.alphaImpulseCap == y.alphaImpulseCap &&
+          x.lubricationBlendHalfWidth == y.lubricationBlendHalfWidth &&
+          x.contactBlendHalfWidth == y.contactBlendHalfWidth && x.tangential == y.tangential &&
+          x.twisting == y.twisting && x.slipCorrection == y.slipCorrection &&
+          x.resistSeparation == y.resistSeparation && x.wallTerms == y.wallTerms &&
+          x.aabbInflation == y.aabbInflation;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief The refusals.
+ */
+static void refuse( pc::Engine& engine )
+{
+   expect( pc::isSupported( pc::Setting::lubrication ), "isSupported( lubrication ) with HardContactAndFluid" );
+   expect( pc::buildInfo().lubricationStage, "buildInfo().lubricationStage with HardContactAndFluid" );
+   expect( engine.lubrication().model == pc::LubricationModel::off, "the model is off initially" );
+
+   const pc::LubricationConfig before( engine.lubrication() );
+   const auto refused = [&]( pc::LubricationConfig config, const char* what, const char* fragment ) {
+      expectThrows<std::invalid_argument>( [&]() { engine.configureLubrication( config ); }, what,
+                                           fragment );
+      expect( same( engine.lubrication(), before ), std::string( "unchanged after: " ) + what );
+   };
+   pc::LubricationConfig c( scenarioConfig() );
+   c.cutoffFactor = -0.5;
+   refused( c, "a negative cutoff factor", "cutoffFactor is negative" );
+   c = scenarioConfig(); c.epsCritical = std::numeric_limits<double>::quiet_NaN();
+   refused( c, "a NaN slip scale", "not finite" );
+   c = scenarioConfig(); c.minGap = 0.0;
+   refused( c, "a zero gap floor", "minGap must be positive" );
+   c = scenarioConfig(); c.alphaImpulseCap = 0.0;
+   refused( c, "a zero impulse cap", "alphaImpulseCap must be positive" );
+   c = scenarioConfig(); c.cutoffFactor = 0.0; c.absoluteCutoff = 0.0;
+   refused( c, "the legacy cutoff without a positive absolute cutoff", "absolute cutoff must be positive" );
+   c = scenarioConfig(); c.meshWidth = 0.0;
+   refused( c, "a mesh clamp without a mesh width", "needs a positive meshWidth" );
+   c = scenarioConfig(); c.lubricationBlendHalfWidth = -1e-3;
+   refused( c, "a negative blend half-width", "is negative" );
+   c = scenarioConfig(); c.absoluteCutoff = std::numeric_limits<double>::infinity();
+   refused( c, "an infinite absolute cutoff", "not finite" );
+   c = scenarioConfig(); c.model = static_cast<pc::LubricationModel>( 17 );
+   refused( c, "an unknown model", "unknown lubrication model" );
+
+   // accepted: the getter returns what was installed
+   pc::LubricationConfig ok( scenarioConfig() );
+   ok.scheme = pc::LubricationScheme::explicitCapped;
+   ok.tangential = false;
+   ok.epsCritical = 0.05;
+   engine.configureLubrication( ok );
+   expect( same( engine.lubrication(), ok ), "the getter returns the installed configuration" );
+   pc::LubricationConfig off;
+   engine.configureLubrication( off );
+   pc::LubricationConfig offRead( engine.lubrication() );
+   expect( offRead.model == pc::LubricationModel::off && offRead.lubricationBlendHalfWidth == 0.0 &&
+           offRead.contactBlendHalfWidth == 0.0, "off: disabled, blend bands zero" );
+
+   // after the first body
+   const pc::MaterialId mat( engine.createMaterial( "lubRefuse", 1000.0, 0.0, 0.1, 0.1 ) );
+   engine.createSphere( pc::Vec3d{ { 0.0, 0.0, 0.0 } }, 0.05, mat, 1 );
+   const pc::LubricationConfig after( engine.lubrication() );
+   expectThrows<std::logic_error>( [&]() { engine.configureLubrication( scenarioConfig() ); },
+                                   "configuring after the first body", "before the first body" );
+   expect( same( engine.lubrication(), after ), "unchanged after the late configuration" );
+}
+//*************************************************************************************************
+
+
+int main( int argc, char** argv )
+{
+   const std::string mode( argc > 1 ? argv[1] : "" );
+   pc::Engine engine;
+
+   if( mode == "api" && argc > 2 ) {
+      engine.configureLubrication( scenarioConfig() );
+      const std::vector<std::string> lines( run( engine ) );
+      std::ofstream out( argv[2] );
+      for( const std::string& l : lines ) out << l << '\n';
+   }
+   else if( mode == "off" && argc > 2 ) {
+      engine.configureLubrication( pc::LubricationConfig() );
+      const std::vector<std::string> lines( run( engine ) );
+      std::ofstream out( argv[2] );
+      for( const std::string& l : lines ) out << l << '\n';
+   }
+#if PE_COUPLING_TEST_NATIVE
+   else if( mode == "native" && argc > 3 ) {
+      pe::SimulationConfig& config( pe::SimulationConfig::getInstance() );
+      config.setLubricationEnabled( true );
+      config.setLubricationModel( "kroupaDeficit" );
+      config.setLubricationCutoffFactor( 0.5 );
+      config.setLubricationMeshClampFactor( 1.0 );
+      pe::applyOptionalLubricationParams( *pe::theCollisionSystem(), config );
+      pe::lubrication::setMeshDx( 0.02 );
+      expect( same( engine.lubrication(), scenarioConfig() ),
+              "the native configuration reads back as the API configuration" );
+      const std::vector<std::string> lines( run( engine ) );
+      const std::vector<std::string> api( readLines( argv[2] ) ), off( readLines( argv[3] ) );
+      expect( lines == api && lines.size() == 30,
+              "native and API configuration: the same trajectory bit for bit" );
+      double abOn( 0 ), czOn( 0 ), abOff( 0 ), czOff( 0 );
+      if( !api.empty() && !off.empty() ) {
+         gaps( api.back(), abOn, czOn );
+         gaps( off.back(), abOff, czOff );
+      }
+      std::printf( "pe_coupling_lubrication_test: final gap A-B %.6e (off %.6e), C-plane %.6e "
+                   "(off %.6e)\n", abOn, abOff, czOn, czOff );
+      expect( abOn > abOff && abOn > 0.0, "the pair approaches more slowly with lubrication" );
+      expect( czOn > czOff && czOn > 0.0, "the sphere approaches the wall more slowly with lubrication" );
+   }
+#endif
+   else if( mode == "refuse" ) {
+      refuse( engine );
+   }
+   else if( mode == "nostage" ) {
+      expect( !pc::isSupported( pc::Setting::lubrication ), "no lubrication stage: isSupported() is false" );
+      expect( !pc::buildInfo().lubricationStage, "no lubrication stage: buildInfo()" );
+      expectThrows<std::runtime_error>( [&]() { engine.configureLubrication( scenarioConfig() ); },
+                                        "an enabled model without the stage", "lubrication",
+                                        "not supported" );
+      engine.configureLubrication( pc::LubricationConfig() );
+      expect( engine.lubrication().model == pc::LubricationModel::off, "off is accepted without the stage" );
+   }
+   else {
+      std::fprintf( stderr, "usage: %s api <file> | off <file> | native <api> <off> | refuse | nostage\n",
+                    argv[0] );
+      return 2;
+   }
+   std::printf( "pe_coupling_lubrication_test %s: %s (%d failed checks)\n", mode.c_str(),
+                coupling_test::failures() ? "FAILED" : "PASSED", coupling_test::failures() );
+   return coupling_test::failures() ? 1 : 0;
+}

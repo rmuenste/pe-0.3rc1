@@ -94,6 +94,7 @@ BuildInfo buildInfo()
    info.realDigits            = std::numeric_limits<real>::digits;
    info.checkpointsSupported  = !info.sleepMode &&
                                 info.realDigits <= std::numeric_limits<double>::digits;
+   info.lubricationStage      = detail::HasLubricationStage<CS>::value;
    return info;
 }
 //*************************************************************************************************
