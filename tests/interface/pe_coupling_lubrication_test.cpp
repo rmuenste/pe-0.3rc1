@@ -183,6 +183,21 @@ static void refuse( pc::Engine& engine )
    c = scenarioConfig(); c.model = static_cast<pc::LubricationModel>( 17 );
    refused( c, "an unknown model", "unknown lubrication model" );
 
+#if PE_COUPLING_TEST_NATIVE
+   // pe's native setup shares the checks: an enabled deck with an invalid value is refused
+   {
+      pe::SimulationConfig& config( pe::SimulationConfig::getInstance() );
+      config.setLubricationEnabled( true );
+      config.setMinEpsLub( 0.0 );
+      expectThrows<std::invalid_argument>( [&]() {
+         pe::applyOptionalLubricationParams( *pe::theCollisionSystem(), config ); },
+         "the native setup with a zero gap floor", "minGap must be positive" );
+      expect( same( engine.lubrication(), before ), "unchanged after the native refusal" );
+      config.setLubricationEnabled( false );
+      config.setMinEpsLub( 1e-8 );
+   }
+#endif
+
    // accepted: the getter returns what was installed
    pc::LubricationConfig ok( scenarioConfig() );
    ok.scheme = pc::LubricationScheme::explicitCapped;

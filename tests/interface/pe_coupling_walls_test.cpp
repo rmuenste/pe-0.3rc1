@@ -23,6 +23,7 @@
 #include <pe/core.h>
 #include <pe/interface/coupling/Engine.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -137,7 +138,8 @@ static pc::BodyState contactCase( const std::string& which, double omega )
 {
    std::unique_ptr<pc::Engine> handle( new pc::Engine() );
    pc::Engine& engine( *handle );
-   const pc::MaterialId mat( engine.createMaterial( "walls" + which + std::to_string( omega ),
+   static int count( 0 );
+   const pc::MaterialId mat( engine.createMaterial( "walls" + std::to_string( count++ ),
                                                     1000.0, 0.0, 0.5, 0.5 ) );
    pc::BodyId wall( 0 ), sphere( 0 );
    if( which == "bob" ) {
@@ -149,6 +151,11 @@ static pc::BodyState contactCase( const std::string& which, double omega )
       engine.setGravity( pc::Vec3d{ { 9.81, 0.0, 0.0 } } );
       wall = engine.createInnerCylinderWall( zero, zAxis, 1.0, 2.0, mat );
       sphere = engine.createSphere( pc::Vec3d{ { 0.95, 0.0, 0.0 } }, 0.05, mat );
+   }
+   else if( which == "shifted" ) {   // the inner case with the cylinder away from the origin
+      engine.setGravity( pc::Vec3d{ { 9.81, 0.0, 0.0 } } );
+      wall = engine.createInnerCylinderWall( pc::Vec3d{ { 2.0, 3.0, 0.5 } }, zAxis, 1.0, 2.0, mat );
+      sphere = engine.createSphere( pc::Vec3d{ { 2.95, 3.0, 0.5 } }, 0.05, mat );
    }
    else {
       engine.setGravity( pc::Vec3d{ { 0.0, 0.0, -9.81 } } );
@@ -194,6 +201,15 @@ static void contact()
          expect( plus.angularVelocity[0] > 0.0,
                  "cap: the friction acts at the sphere's bottom (contact point on the cap: w_x > 0)" );
    }
+   // an inner cylinder away from the origin acts as the centred one (contact points relative to
+   // the cylinder's position)
+   const pc::BodyState centred( contactCase( "inner", omega ) ), shifted( contactCase( "shifted", omega ) );
+   double diff( 0.0 );
+   for( int k=0; k<3; ++k )
+      diff = std::max( { diff, std::fabs( centred.linearVelocity[k] - shifted.linearVelocity[k] ),
+                         std::fabs( centred.angularVelocity[k] - shifted.angularVelocity[k] ) } );
+   std::printf( "pe_coupling_walls_test shifted: largest velocity difference to the centred case %.3e\n", diff );
+   expect( diff < 1e-9, "an inner cylinder away from the origin: the same response as the centred one" );
 }
 //*************************************************************************************************
 
