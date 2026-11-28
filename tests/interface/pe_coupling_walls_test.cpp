@@ -17,6 +17,13 @@
  *   - lubwalls: the contact cases with the wall rotating, 60 steps, are bit for bit the same with
  *     lubrication off and with kroupaDeficit (pe's add-on has no sphere-cylinder pair; the inner
  *     cylinder's positive-gap contacts stay ordinary hard contacts).
+ *   - shortcap: a sphere in a container hardly longer than its diameter (both end caps within the
+ *     contact band), pushed by gravity towards either cap, stays inside.
+ *   - positivegap: a sphere moving towards an inner cylinder's lateral surface from a gap between
+ *     contactThreshold and wallThreshold: the contact acts in that step, the same bit for bit with
+ *     lubrication off and kroupaDeficit.
+ *   Without MOBILE_INFINITE the rotating cases are skipped (the refusal is checked); without
+ *   checkpoint support the checkpoint modes are skipped.
  *   - cpwrite <cp> <ref> / cpread <cp> <ref>: a rotating bob with two spheres against it; 10
  *     steps, checkpoint, 10 more steps (reference); a fresh process recreates the walls and the
  *     spheres, sets the rotation, reads the checkpoint and must continue bit for bit.
@@ -95,6 +102,7 @@ static void api( pc::Engine& engine )
    engine.bodyIds( pc::Selection::all, ids );
    expect( ids.size() == 4, "all bodies include the walls" );
 
+   const bool mobile( pc::buildInfo().mobileInfinite );
    // the axis of the orientation: R e_x equals the unit axis to 4 eps for axes close to +x and -x,
    // along z, along the other axes and inclined; setWallRotation() turns about R e_x
    const double tol( 4.0 * std::numeric_limits<double>::epsilon() );
@@ -110,23 +118,30 @@ static void api( pc::Engine& engine )
       const pc::BodyId w( ( i % 2 == 0 )
                           ? engine.createCylinderWall( pc::Vec3d{ { 5.0, 5.0, 5.0 } }, axis, 0.1, 0.2, mat )
                           : engine.createInnerCylinderWall( pc::Vec3d{ { 5.0, 5.0, 5.0 } }, axis, 0.1, 0.2, mat ) );
-      engine.setWallRotation( w, 2.0 );
+      if( mobile )
+         engine.setWallRotation( w, 2.0 );
       const pc::BodyState st( engine.state( w ) );
       const pc::Vec3d a( rotate( st.orientation, pc::Vec3d{ { 1.0, 0.0, 0.0 } } ) );
       const double n( std::sqrt( axis[0]*axis[0] + axis[1]*axis[1] + axis[2]*axis[2] ) );
+      // Euclidean norms of |R e_x - u| and |w / Omega - R e_x|
       double err( 0.0 ), errW( 0.0 );
       for( int k=0; k<3; ++k ) {
-         err  = std::max( err, std::fabs( a[k] - axis[k]/n ) );
-         errW = std::max( errW, std::fabs( st.angularVelocity[k] / 2.0 - a[k] ) );
+         err  += ( a[k] - axis[k]/n ) * ( a[k] - axis[k]/n );
+         errW += ( st.angularVelocity[k] / 2.0 - a[k] ) * ( st.angularVelocity[k] / 2.0 - a[k] );
       }
+      err = std::sqrt( err );
+      errW = mobile ? std::sqrt( errW ) : 0.0;
       worst = std::max( worst, err );
       worstW = std::max( worstW, errW );
       if( i == 4 ) zErr = err;
-      expect( err <= tol, "the cylinder's axis R e_x is the given axis to 4 eps (axis " + std::to_string( i ) + ")" );
-      expect( errW <= tol, "setWallRotation() turns about R e_x to 4 eps (axis " + std::to_string( i ) + ")" );
+      expect( std::isfinite( err ) && err <= tol,
+              "the cylinder's axis R e_x is the given axis to 4 eps, Euclidean (axis " + std::to_string( i ) + ")" );
+      expect( std::isfinite( errW ) && errW <= tol,
+              "setWallRotation() turns about R e_x to 4 eps, Euclidean (axis " + std::to_string( i ) + ")" );
    }
-   std::printf( "pe_coupling_walls_test api: largest |R e_x - u| %.3e, |w/Omega - R e_x| %.3e, z axis %.3e "
-                "(4 eps = %.3e)\n", worst, worstW, zErr, tol );
+   std::printf( "pe_coupling_walls_test api: largest Euclidean |R e_x - u| %.3e, |w/Omega - R e_x| %.3e, z axis "
+                "%.3e (4 eps = %.3e)%s\n", worst, worstW, zErr, tol,
+                mobile ? "" : "; no MOBILE_INFINITE: the rotation axis is not checked" );
 
    // refusals
    const double nan( std::numeric_limits<double>::quiet_NaN() );
@@ -147,12 +162,18 @@ static void api( pc::Engine& engine )
                                         "rotating a plane", "is not a cylinder wall" );
    expectThrows<std::invalid_argument>( [&]() { engine.setWallRotation( bob, nan ); },
                                         "a NaN angular speed", "not finite" );
-   engine.setWallRotation( bob, 2.0 );
-   const pc::BodyState rb( engine.state( bob ) );
-   expect( rb.angularVelocity[0] == 0.0 && rb.angularVelocity[1] == 0.0 && rb.angularVelocity[2] == 2.0 &&
-           rb.linearVelocity == zero, "setWallRotation(): Omega times the unit axis, no translation" );
-   engine.setWallRotation( outer, -1.5 );
-   expect( engine.state( outer ).angularVelocity[2] == -1.5, "an inner cylinder wall rotates as well" );
+   if( mobile ) {
+      engine.setWallRotation( bob, 2.0 );
+      const pc::BodyState rb( engine.state( bob ) );
+      expect( rb.angularVelocity[0] == 0.0 && rb.angularVelocity[1] == 0.0 && rb.angularVelocity[2] == 2.0 &&
+              rb.linearVelocity == zero, "setWallRotation(): Omega times the unit axis, no translation" );
+      engine.setWallRotation( outer, -1.5 );
+      expect( engine.state( outer ).angularVelocity[2] == -1.5, "an inner cylinder wall rotates as well" );
+   }
+   else {
+      expectThrows<std::runtime_error>( [&]() { engine.setWallRotation( bob, 2.0 ); },
+                                        "rotation without MOBILE_INFINITE", "MOBILE_INFINITE" );
+   }
 
    // a registry entry matches only its own body: after the world is cleared, natively created fixed
    // cylinders are not walls (pe's ids grow monotonically; only its native binary reader restores
@@ -241,7 +262,8 @@ static pc::BodyState contactCase( const std::string& which, double omega, int st
       wall = engine.createInnerCylinderWall( zero, zAxis, 1.0, 2.0, mat );
       sphere = engine.createSphere( pc::Vec3d{ { 0.3, 0.0, -0.95 } }, 0.05, mat );
    }
-   engine.setWallRotation( wall, omega );
+   if( omega != 0.0 || pc::buildInfo().mobileInfinite )
+      engine.setWallRotation( wall, omega );
    std::ostringstream oss;
    for( int i=0; i<steps; ++i ) {
       engine.advance( 1.0e-3 );
@@ -265,6 +287,14 @@ static pc::BodyState contactCase( const std::string& which, double omega, int st
  */
 static void contact()
 {
+   if( !pc::buildInfo().mobileInfinite ) {
+      // without MOBILE_INFINITE a wall cannot rotate: only the cases at rest
+      for( const std::string which : { "bob", "inner", "cap" } )
+         expect( std::fabs( contactCase( which, 0.0 ).linearVelocity[1] ) < 1e-12,
+                 which + ": at rest the wall does not drag" );
+      std::printf( "pe_coupling_walls_test contact: no MOBILE_INFINITE, the rotating cases are skipped\n" );
+      return;
+   }
    const double omega( 2.0 );
    for( const std::string which : { "bob", "inner", "cap" } ) {
       const pc::BodyState rest( contactCase( which, 0.0 ) ), plus( contactCase( which, omega ) ),
@@ -308,10 +338,12 @@ static void contact()
  */
 static void lubwalls()
 {
+   // the wall rotates (at rest without MOBILE_INFINITE)
+   const double omega( pc::buildInfo().mobileInfinite ? 2.0 : 0.0 );
    for( const std::string which : { "bob", "inner", "cap", "shifted" } ) {
       std::string off, on;
-      contactCase( which, 2.0, 60, false, &off );
-      contactCase( which, 2.0, 60, true, &on );
+      contactCase( which, omega, 60, false, &off );
+      contactCase( which, omega, 60, true, &on );
       expect( !off.empty() && off == on, which + ": with a rotating wall, lubrication off and kroupaDeficit give the "
               "same 60 steps bit for bit (no lubrication on cylinder walls)" );
    }
@@ -331,6 +363,87 @@ static void cpSetup( pc::Engine& engine, pc::BodyId& a, pc::BodyId& b )
    a = engine.createSphere( pc::Vec3d{ { 0.55, 0.0, 0.0 } }, 0.05, mat, 3 );
    b = engine.createSphere( pc::Vec3d{ { 0.0, 0.551, 0.1 } }, 0.05, mat, 4 );
    engine.setWallRotation( bob, 3.0 );
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief A sphere in a container hardly longer than its diameter: both end caps are within the
+ *        contact band; pushed by gravity towards either cap, it must not pass through it.
+ */
+static void shortcap()
+{
+   for( const double g : { 9.81, -9.81 } ) {
+      std::unique_ptr<pc::Engine> handle( new pc::Engine() );
+      pc::Engine& engine( *handle );
+      static int count( 0 );
+      const pc::MaterialId mat( engine.createMaterial( "wallsShort" + std::to_string( count++ ), 1000.0, 0.0,
+                                                       0.5, 0.5 ) );
+      engine.setGravity( pc::Vec3d{ { g, 0.0, 0.0 } } );
+      const double r( 0.0075 ), length( 0.015020 );
+      engine.createInnerCylinderWall( zero, pc::Vec3d{ { 1.0, 0.0, 0.0 } }, 0.05, length, mat );
+      const pc::BodyId sphere( engine.createSphere( zero, r, mat ) );
+      double worst( -1.0 );
+      for( int i=0; i<10; ++i ) {
+         engine.advance( 5.0e-3 );
+         // how far the sphere's surface passes the cap it is pushed towards (negative: inside)
+         const double x( engine.state( sphere ).position[0] );
+         worst = std::max( worst, ( g > 0.0 ? x : -x ) + r - 0.5 * length );
+      }
+      std::printf( "pe_coupling_walls_test shortcap: gravity %+.2f, the sphere's surface passes the cap by at most "
+                   "%.3e\n", g, worst );
+      expect( std::isfinite( worst ) && worst <= 1.0e-8, std::string( "a short container, gravity " ) +
+              ( g > 0.0 ? "+x" : "-x" ) + ": the sphere stays inside (surface beyond the cap by at most 1e-8)" );
+      pe::theWorld()->clear();
+   }
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief A sphere moving towards the lateral surface of an inner cylinder from a gap between
+ *        contactThreshold and wallThreshold: pe's positive-gap contact acts in that step, the same
+ *        bit for bit with lubrication off and with kroupaDeficit.
+ */
+static void positivegap()
+{
+   std::string trace[2];
+   for( int lub=0; lub<2; ++lub ) {
+      std::unique_ptr<pc::Engine> handle( new pc::Engine() );
+      pc::Engine& engine( *handle );
+      engine.setFluidViscosity( 1.0 );
+      pc::LubricationConfig config;
+      if( lub == 1 )
+         config.model = pc::LubricationModel::kroupaDeficit;
+      engine.configureLubrication( config );
+      engine.setGravity( zero );
+      const pc::MaterialId mat( engine.createMaterial( "wallsGap" + std::to_string( lub ), 1000.0, 0.0, 0.5, 0.5 ) );
+      engine.createInnerCylinderWall( zero, zAxis, 1.0, 2.0, mat );
+      const double r( 0.05 ), gap( 1.0e-3 ), v( 2.0 ), dt( 1.0e-3 );   // v dt = 2 gap
+      const pc::BodyId sphere( engine.createSphere( pc::Vec3d{ { 1.0 - r - gap, 0.0, 0.0 } }, r, mat ) );
+      engine.setKinematicState( sphere, pc::KinematicState{ engine.state( sphere ).position,
+                                                            pc::Quatd{ { 1.0, 0.0, 0.0, 0.0 } },
+                                                            pc::Vec3d{ { v, 0.0, 0.0 } }, zero } );
+      engine.advance( dt );
+      const pc::BodyState st( engine.state( sphere ) );
+      std::ostringstream oss;
+      for( double x : st.position ) oss << ' ' << std::hexfloat << x;
+      for( double x : st.linearVelocity ) oss << ' ' << std::hexfloat << x;
+      trace[lub] = oss.str();
+      const double beyond( st.position[0] + r - 1.0 );
+      if( lub == 0 )
+         std::printf( "pe_coupling_walls_test positivegap: gap %.1e, v dt %.1e: after the step u_x = %.6e, the "
+                      "surface is %.3e from the wall (free flight: %.1e beyond it)\n", gap, v * dt,
+                      st.linearVelocity[0], -beyond, v * dt - gap );
+      expect( gap > pe::contactThreshold && gap < pe::wallThreshold, "the gap lies between contactThreshold and "
+              "wallThreshold" );
+      expect( beyond <= 1.0e-8 && st.linearVelocity[0] < v,
+              "the positive-gap contact acts in the step: the sphere does not pass the wall, its normal velocity "
+              "is reduced" );
+      pe::theWorld()->clear();
+   }
+   expect( !trace[0].empty() && trace[0] == trace[1],
+           "the positive-gap contact with lubrication off and kroupaDeficit: the same step bit for bit" );
 }
 //*************************************************************************************************
 
@@ -369,6 +482,24 @@ int main( int argc, char** argv )
    else if( mode == "lubwalls" ) {
       lubwalls();
    }
+   else if( mode == "shortcap" ) {
+      shortcap();
+   }
+   else if( mode == "positivegap" ) {
+      positivegap();
+   }
+   else if( ( mode == "cpwrite" || mode == "cpread" ) && argc > 3 &&
+            !( pc::buildInfo().mobileInfinite && pc::buildInfo().checkpointsSupported ) ) {
+      // the restart with a rotating bob needs MOBILE_INFINITE and checkpoint support
+      pc::Engine engine;
+      if( !pc::buildInfo().checkpointsSupported ) {
+         std::stringstream cp;
+         expectThrows<std::runtime_error>( [&]() { engine.writeCheckpoint( cp ); },
+                                           "a checkpoint in a build without checkpoint support", "" );
+      }
+      std::printf( "pe_coupling_walls_test %s: skipped (mobile infinite %d, checkpoints %d)\n", mode.c_str(),
+                   int( pc::buildInfo().mobileInfinite ), int( pc::buildInfo().checkpointsSupported ) );
+   }
    else if( ( mode == "cpwrite" || mode == "cpread" ) && argc > 3 ) {
       pc::Engine engine;
       pc::BodyId a( 0 ), b( 0 );
@@ -398,7 +529,7 @@ int main( int argc, char** argv )
       }
    }
    else {
-      std::fprintf( stderr, "usage: %s api | contact | lubwalls | cpwrite <cp> <ref> | cpread <cp> <ref>\n", argv[0] );
+      std::fprintf( stderr, "usage: %s api | contact | lubwalls | shortcap | positivegap | cpwrite <cp> <ref> | cpread <cp> <ref>\n", argv[0] );
       return 2;
    }
    std::printf( "pe_coupling_walls_test %s: %s (%d failed checks)\n", mode.c_str(),

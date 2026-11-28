@@ -686,7 +686,7 @@ inline void requireCheckpointBuild( const char* function )
  * Refused: a plane with any nonzero velocity component (a kinematic wall under MOBILE_INFINITE;
  * a restart would put it back at its setup offset), a union (its members accumulate their own
  * orientations, which a restore of the union does not reproduce), every other body of
- * ShapeKind::other (inner cylinders, inner meshes), and a finite body with a nonzero force or
+ * ShapeKind::other (inner meshes), and a finite body with a nonzero force or
  * torque slot (a native force waiting for the next step, which the checkpoint does not hold).
  * All comparisons are exact.
  */

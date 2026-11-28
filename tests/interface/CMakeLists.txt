@@ -1284,7 +1284,10 @@ if(NOT PE_USE_MPI)
   add_test(NAME pe-coupling-walls-api COMMAND pe_coupling_walls_test api)
   add_test(NAME pe-coupling-walls-contact COMMAND pe_coupling_walls_test contact)
   add_test(NAME pe-coupling-walls-lubrication COMMAND pe_coupling_walls_test lubwalls)
-  set_tests_properties(pe-coupling-walls-api pe-coupling-walls-contact pe-coupling-walls-lubrication PROPERTIES
+  add_test(NAME pe-coupling-walls-shortcap COMMAND pe_coupling_walls_test shortcap)
+  add_test(NAME pe-coupling-walls-positivegap COMMAND pe_coupling_walls_test positivegap)
+  set_tests_properties(pe-coupling-walls-api pe-coupling-walls-contact pe-coupling-walls-lubrication
+    pe-coupling-walls-shortcap pe-coupling-walls-positivegap PROPERTIES
     LABELS "integration;serial;interface;coupling")
   set(coupling_walls_cp ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_walls.cp)
   set(coupling_walls_ref ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_walls_ref.txt)

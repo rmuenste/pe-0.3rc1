@@ -267,8 +267,8 @@ make the whole library build under any solver: under `pe::response::FFDSolver`, 
   (no angle from `acos()`, which loses the tilt of an axis close to x), for u_x < 0 composed of
   a half turn about z and the half-way quaternion from -x onto u. `pe-coupling-walls-api` checks
   |R e_x - u| <= 4 eps for axes close to +x and -x (tilts 1e-8 and 1e-5), along each coordinate
-  axis and inclined: measured at most 2.2e-16 (one eps), also for the z axis; the angular velocity
-  of `setWallRotation()` is parallel to R e_x to the same accuracy. One process only (not
+  axis and inclined, as Euclidean norms: measured at most 3.1e-16 (about 1.4 eps), also for the z
+  axis; |w / Omega - R e_x| of `setWallRotation()` is at most the same. One process only (not
   implemented on several). The feature is announced by the macro
   `PE_COUPLING_WALLS_AND_LUBRICATION` (defined as 1 in `Engine.h`).
 - `setWallRotation( wall, Omega )` prescribes the rotation of such a cylinder about its axis: the
@@ -284,7 +284,9 @@ make the whole library build under any solver: under `pe::response::FFDSolver`, 
   created by `createCylinderWall()` (a process-wide registry, like pe's world; a record matches
   only the body object it was made for, by system id, address and type, and the records of
   destroyed bodies are dropped when the next wall is created. pe's ids grow monotonically; only
-  its native binary reader restores the id counter). A CFD code does
+  its native binary reader restores the id counter, and `acknowledgeWorldReload()` drops all
+  records. A wall that is moved into a union natively leaves pe's body storage and loses its
+  record at the next wall creation; the FEAT exchange never does that). A CFD code does
   not couple walls to its fluid: its mesh ends at them. The selections are unchanged (walls are
   fixed, so `Selection::movable` excludes them; `Selection::all` includes them).
   `ShapeKind::innerCylinder` is new (inner cylinders were `other`).
@@ -296,7 +298,11 @@ make the whole library build under any solver: under `pe::response::FFDSolver`, 
   lateral surface of a rotating inner cylinder (centred and away from the origin) and its end
   cap behaves bit for bit the same over 60 steps with lubrication off and with `kroupaDeficit`:
   the inner cylinder's positive-gap contacts stay ordinary hard contacts, and no lubrication acts
-  on cylinder walls.
+  on cylinder walls. A sphere moving towards the lateral surface from a gap between
+  `contactThreshold` and `wallThreshold` gets its positive-gap hard contact in that step, also
+  with `kroupaDeficit` (bit for bit the same; `pe-coupling-walls-positivegap`). Both end caps get
+  a contact when both are within the band (a container hardly longer than the sphere;
+  `pe-coupling-walls-shortcap`); formerly only the nearer one did.
 
 Other shapes are created with native pe calls; the Engine enumerates and couples them all the
 same.
@@ -517,10 +523,12 @@ first step is applied unrelaxed instead of relaxed against the previous force.
   under `MOBILE_INFINITE`: a rebuilt world puts it back at its setup offset; compared exactly,
   pe's vector comparison has a 1e-8 tolerance), a union (its members accumulate their own
   incremental rotations, which restoring the union's orientation does not reproduce), any
-  other body of `ShapeKind::other` (inner cylinders, inner meshes), and a finite body whose
+  other body of `ShapeKind::other` (inner meshes), and a finite body whose
   force or torque slot is not exactly zero (a native force waiting for the next step, which the
   checkpoint does not hold; `applyLoads()` and pe's step leave the slots empty). Fixed finite
-  bodies carry their kinematic state and their load history. `readCheckpoint()` also refuses,
+  bodies carry their kinematic state and their load history; inner cylinders
+  (`ShapeKind::innerCylinder`) are such fixed finite bodies and are recorded like the others.
+  `readCheckpoint()` also refuses,
   before changing anything, a record the receiving build cannot restore exactly: in a build
   without `MOBILE_INFINITE`, where pe's velocity setters skip fixed bodies, a fixed body whose
   recorded velocity components are not bit for bit the ones the body keeps (a velocity written
@@ -846,6 +854,8 @@ All in `tests/interface/`, each scenario in its own process, label `coupling`
 | `pe-coupling-lubrication-refuse`, `-nostage` | the refusals (invalid values, clamp without mesh width, after the first body; nothing changes), the getter; a solver without the stage refuses an enabled model |
 | `pe-coupling-lubrication-models` | `full` and `legacy` read back through `lubrication()` and give trajectories different from `deficit`'s |
 | `pe-coupling-walls-api`, `-contact` | cylinder walls: the orientation to 4 eps for axes close to +x and -x, along the axes and inclined, the rotation axis, the wall flag, the registry after a world clear, refusals; a sphere pressed against the bob, the inner cylinder's lateral surface and its end cap, at rest and rotating with +-Omega (dragged along the surface velocity, spin from the contact point) |
+| `pe-coupling-walls-shortcap` | a sphere in an inner cylinder of length 0.015020 (radius 0.0075, both end caps within the contact band), gravity +x and -x: it stays inside |
+| `pe-coupling-walls-positivegap` | a sphere moving towards the lateral surface from a gap of 1e-3 (between contactThreshold and wallThreshold): the contact acts in that step, the same bit for bit with lubrication off and kroupaDeficit |
 | `pe-coupling-walls-lubrication` | the wall contact cases with the wall rotating, 60 steps: bit for bit the same with lubrication off and with `kroupaDeficit` |
 | `pe-coupling-walls-cpwrite`/`-cpread` | a restart with a rotating bob and an inner cylinder bit for bit |
 | `pe-coupling-mpi`, `pe-coupling-mpi-single` | two ranks: synchronization before the first step (creation only, and after a handle replacement), relaxation across the cut, API planes with equal ids, shadow copies reported and classified, refusals, exclusive section; one rank: fully functional, a sphere resting on an API plane |

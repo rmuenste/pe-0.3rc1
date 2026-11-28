@@ -33,6 +33,7 @@
 #endif
 
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <fstream>
 #include <limits>
@@ -111,6 +112,35 @@ static std::vector<std::string> readLines( const std::string& file )
    std::string l;
    while( std::getline( in, l ) ) lines.push_back( l );
    return lines;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Whether a fixture holds exactly 30 well-formed lines: the step and 27 finite values.
+ */
+static bool wellFormed( const std::vector<std::string>& lines )
+{
+   if( lines.size() != 30 )
+      return false;
+   for( const std::string& l : lines ) {
+      std::istringstream iss( l );
+      int step( -1 );
+      if( !( iss >> step ) || step < 0 )
+         return false;
+      std::size_t n( 0 );
+      std::string tok;
+      while( iss >> tok ) {
+         char* end( nullptr );
+         const double x( std::strtod( tok.c_str(), &end ) );
+         if( end == tok.c_str() || *end != '\0' || !std::isfinite( x ) )
+            return false;
+         ++n;
+      }
+      if( n != 27 )
+         return false;
+   }
+   return true;
 }
 //*************************************************************************************************
 
@@ -253,11 +283,14 @@ int main( int argc, char** argv )
       pe::lubrication::setMeshDx( 0.02 );
       expect( same( engine.lubrication(), scenarioConfig() ),
               "the native configuration reads back as the API configuration" );
-      const std::vector<std::string> lines( run( engine ) );
       const std::vector<std::string> api( readLines( argv[2] ) ), off( readLines( argv[3] ) );
+      if( !wellFormed( api ) || !wellFormed( off ) ) {
+         std::printf( "pe_coupling_lubrication_test native: FAILED (a reference is not 30 well-formed lines)\n" );
+         return 1;
+      }
+      const std::vector<std::string> lines( run( engine ) );
       expect( lines == api && lines.size() == 30,
               "native and API configuration: the same trajectory bit for bit" );
-      expect( off.size() == 30, "the off reference holds 30 steps" );
       double abOn( 0 ), czOn( 0 ), abOff( 0 ), czOff( 0 );
       if( !api.empty() && !off.empty() ) {
          gaps( api.back(), abOn, czOn );
@@ -272,7 +305,11 @@ int main( int argc, char** argv )
    else if( mode == "models" && argc > 2 ) {
       // full and legacy: read back through lubrication(), and a trajectory that differs from deficit's
       const std::vector<std::string> deficit( readLines( argv[2] ) );
-      expect( deficit.size() == 30, "the deficit reference holds 30 steps" );
+      if( !wellFormed( deficit ) ) {
+         std::printf( "pe_coupling_lubrication_test models: FAILED (the deficit reference is not 30 well-formed "
+                      "lines)\n" );
+         return 1;
+      }
       const std::pair<pc::LubricationModel, const char*> models[] = {
          { pc::LubricationModel::kroupa2016, "full" }, { pc::LubricationModel::legacy, "legacy" } };
       for( const auto& m : models ) {
@@ -281,7 +318,7 @@ int main( int argc, char** argv )
          engine.configureLubrication( config );
          expect( same( engine.lubrication(), config ), std::string( m.second ) + ": read back as installed" );
          const std::vector<std::string> lines( run( engine, std::string( "lubModel" ) + m.second ) );
-         expect( lines.size() == 30 && lines != deficit && lines.back() != deficit.back(),
+         expect( wellFormed( lines ) && lines != deficit && lines.back() != deficit.back(),
                  std::string( m.second ) + ": a trajectory different from deficit's" );
          pe::theWorld()->clear();
       }
