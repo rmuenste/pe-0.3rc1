@@ -15,6 +15,8 @@
  *     applyOptionalLubricationParams(), the mesh width through setMeshDx()); the states must
  *     equal those of the api run bit for bit, and with lubrication both pairs must approach
  *     more slowly than in the off run.
+ *   - models <api file>: full and legacy read back through lubrication() and give trajectories
+ *     that differ from deficit's.
  *   - refuse: the refusals (invalid values, a mesh clamp without a mesh width, a body exists),
  *     the store unchanged after each, the getter, buildInfo() and isSupported().
  *   - nostage: linked with a solver without the lubrication stage: isSupported() is false and
@@ -65,11 +67,11 @@ static pc::LubricationConfig scenarioConfig()
 //*************************************************************************************************
 /*!\brief Runs the scenario; returns one line per step (hexadecimal positions and velocities).
  */
-static std::vector<std::string> run( pc::Engine& engine )
+static std::vector<std::string> run( pc::Engine& engine, const std::string& material = "lubTest" )
 {
    engine.setGravity( zero );
    engine.setFluidViscosity( 1.0 );
-   const pc::MaterialId mat( engine.createMaterial( "lubTest", 1000.0, 0.0, 0.1, 0.1 ) );
+   const pc::MaterialId mat( engine.createMaterial( material, 1000.0, 0.0, 0.1, 0.1 ) );
    engine.createPlane( pc::Vec3d{ { 0.0, 0.0, 1.0 } }, 0.0, mat, 100 );
    const pc::BodyId a( engine.createSphere( pc::Vec3d{ { -0.0505, 0.0, 1.0 } }, 0.05, mat, 1 ) );
    const pc::BodyId b( engine.createSphere( pc::Vec3d{ { 0.0505, 0.0, 1.0 } }, 0.05, mat, 2 ) );
@@ -255,6 +257,7 @@ int main( int argc, char** argv )
       const std::vector<std::string> api( readLines( argv[2] ) ), off( readLines( argv[3] ) );
       expect( lines == api && lines.size() == 30,
               "native and API configuration: the same trajectory bit for bit" );
+      expect( off.size() == 30, "the off reference holds 30 steps" );
       double abOn( 0 ), czOn( 0 ), abOff( 0 ), czOff( 0 );
       if( !api.empty() && !off.empty() ) {
          gaps( api.back(), abOn, czOn );
@@ -266,6 +269,23 @@ int main( int argc, char** argv )
       expect( czOn > czOff && czOn > 0.0, "the sphere approaches the wall more slowly with lubrication" );
    }
 #endif
+   else if( mode == "models" && argc > 2 ) {
+      // full and legacy: read back through lubrication(), and a trajectory that differs from deficit's
+      const std::vector<std::string> deficit( readLines( argv[2] ) );
+      expect( deficit.size() == 30, "the deficit reference holds 30 steps" );
+      const std::pair<pc::LubricationModel, const char*> models[] = {
+         { pc::LubricationModel::kroupa2016, "full" }, { pc::LubricationModel::legacy, "legacy" } };
+      for( const auto& m : models ) {
+         pc::LubricationConfig config( scenarioConfig() );
+         config.model = m.first;
+         engine.configureLubrication( config );
+         expect( same( engine.lubrication(), config ), std::string( m.second ) + ": read back as installed" );
+         const std::vector<std::string> lines( run( engine, std::string( "lubModel" ) + m.second ) );
+         expect( lines.size() == 30 && lines != deficit && lines.back() != deficit.back(),
+                 std::string( m.second ) + ": a trajectory different from deficit's" );
+         pe::theWorld()->clear();
+      }
+   }
    else if( mode == "refuse" ) {
       refuse( engine );
    }
@@ -279,7 +299,7 @@ int main( int argc, char** argv )
       expect( engine.lubrication().model == pc::LubricationModel::off, "off is accepted without the stage" );
    }
    else {
-      std::fprintf( stderr, "usage: %s api <file> | off <file> | native <api> <off> | refuse | nostage\n",
+      std::fprintf( stderr, "usage: %s api <file> | off <file> | native <api> <off> | models <api> | refuse | nostage\n",
                     argv[0] );
       return 2;
    }

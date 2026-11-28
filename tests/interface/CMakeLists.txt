@@ -1260,6 +1260,10 @@ if(NOT PE_USE_MPI)
     set_tests_properties(pe-coupling-lubrication-native PROPERTIES
       LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_REQUIRED coupling_lub)
   endif()
+  add_test(NAME pe-coupling-lubrication-models
+           COMMAND pe_coupling_lubrication_test models ${coupling_lub_api})
+  set_tests_properties(pe-coupling-lubrication-models PROPERTIES
+    LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_REQUIRED coupling_lub)
   add_test(NAME pe-coupling-lubrication-refuse COMMAND pe_coupling_lubrication_test refuse)
   set_tests_properties(pe-coupling-lubrication-refuse PROPERTIES
     LABELS "unit;serial;interface;coupling;lubrication")
@@ -1279,7 +1283,8 @@ if(NOT PE_USE_MPI)
   target_link_libraries(pe_coupling_walls_test PRIVATE pe_static_lubstage_fluid)
   add_test(NAME pe-coupling-walls-api COMMAND pe_coupling_walls_test api)
   add_test(NAME pe-coupling-walls-contact COMMAND pe_coupling_walls_test contact)
-  set_tests_properties(pe-coupling-walls-api pe-coupling-walls-contact PROPERTIES
+  add_test(NAME pe-coupling-walls-lubrication COMMAND pe_coupling_walls_test lubwalls)
+  set_tests_properties(pe-coupling-walls-api pe-coupling-walls-contact pe-coupling-walls-lubrication PROPERTIES
     LABELS "integration;serial;interface;coupling")
   set(coupling_walls_cp ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_walls.cp)
   set(coupling_walls_ref ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_walls_ref.txt)
