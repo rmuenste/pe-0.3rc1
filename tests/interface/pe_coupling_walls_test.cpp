@@ -384,12 +384,15 @@ static void shortcap()
       engine.createInnerCylinderWall( zero, pc::Vec3d{ { 1.0, 0.0, 0.0 } }, 0.05, length, mat );
       const pc::BodyId sphere( engine.createSphere( zero, r, mat ) );
       double worst( -1.0 );
+      bool finite( true );
       for( int i=0; i<10; ++i ) {
          engine.advance( 5.0e-3 );
          // how far the sphere's surface passes the cap it is pushed towards (negative: inside)
-         const double x( engine.state( sphere ).position[0] );
-         worst = std::max( worst, ( g > 0.0 ? x : -x ) + r - 0.5 * length );
+         const pc::Vec3d p( engine.state( sphere ).position );
+         finite = finite && std::isfinite( p[0] ) && std::isfinite( p[1] ) && std::isfinite( p[2] );
+         worst = std::max( worst, ( g > 0.0 ? p[0] : -p[0] ) + r - 0.5 * length );
       }
+      expect( finite, "a short container: the position is finite in every step" );
       std::printf( "pe_coupling_walls_test shortcap: gravity %+.2f, the sphere's surface passes the cap by at most "
                    "%.3e\n", g, worst );
       expect( std::isfinite( worst ) && worst <= 1.0e-8, std::string( "a short container, gravity " ) +

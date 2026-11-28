@@ -2113,6 +2113,12 @@ void MaxContacts::collideSphereCylinder( SphereID s, CylinderID c, CC& contacts 
  * and the contact point halfway between the sphere's surface and the wall, in global
  * coordinates; a contact is created below contactThreshold and, as pe does for this container,
  * at a positive gap below wallThreshold + contactThreshold.
+ *
+ * The lateral contact is created at the wall point nearest to the sphere's centre only (none for
+ * a centre exactly on the axis). In a container whose radial clearance R_c - R_s is not large
+ * against the sphere's displacement in one step, a sphere moving to the far side can overshoot
+ * the wall there by up to one step's displacement, corrected by the next step's contact: keep the
+ * displacement per step below the radial clearance. (Both end caps are evaluated.)
  */
 template< typename CC >  // Type of the contact container
 void MaxContacts::collideSphereInnerCylinder( SphereID s, InnerCylinderID c, CC& contacts )

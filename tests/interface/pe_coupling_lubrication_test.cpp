@@ -117,16 +117,18 @@ static std::vector<std::string> readLines( const std::string& file )
 
 
 //*************************************************************************************************
-/*!\brief Whether a fixture holds exactly 30 well-formed lines: the step and 27 finite values.
+/*!\brief Whether a fixture holds exactly 30 well-formed lines: the step (a complete integer token
+ *        equal to the row index, as run() writes it, 0-based) and 27 finite values.
  */
 static bool wellFormed( const std::vector<std::string>& lines )
 {
    if( lines.size() != 30 )
       return false;
-   for( const std::string& l : lines ) {
+   for( std::size_t row=0; row<lines.size(); ++row ) {
+      const std::string& l( lines[row] );
       std::istringstream iss( l );
-      int step( -1 );
-      if( !( iss >> step ) || step < 0 )
+      std::string first;
+      if( !( iss >> first ) || first != std::to_string( row ) )
          return false;
       std::size_t n( 0 );
       std::string tok;

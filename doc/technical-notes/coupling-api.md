@@ -302,7 +302,12 @@ make the whole library build under any solver: under `pe::response::FFDSolver`, 
   `contactThreshold` and `wallThreshold` gets its positive-gap hard contact in that step, also
   with `kroupaDeficit` (bit for bit the same; `pe-coupling-walls-positivegap`). Both end caps get
   a contact when both are within the band (a container hardly longer than the sphere;
-  `pe-coupling-walls-shortcap`); formerly only the nearer one did.
+  `pe-coupling-walls-shortcap`); formerly only the nearer one did. The lateral contact is created
+  at the wall point nearest to the sphere's centre only (none for a centre exactly on the axis): in
+  a container whose radial clearance R_c - R_s is not large against the sphere's displacement in one
+  step, a sphere moving to the far side can overshoot the wall there by up to one step's
+  displacement, corrected by the next step's contact. Keep the displacement per step below the
+  radial clearance.
 
 Other shapes are created with native pe calls; the Engine enumerates and couples them all the
 same.
@@ -526,8 +531,10 @@ first step is applied unrelaxed instead of relaxed against the previous force.
   other body of `ShapeKind::other` (inner meshes), and a finite body whose
   force or torque slot is not exactly zero (a native force waiting for the next step, which the
   checkpoint does not hold; `applyLoads()` and pe's step leave the slots empty). Fixed finite
-  bodies carry their kinematic state and their load history; inner cylinders
-  (`ShapeKind::innerCylinder`) are such fixed finite bodies and are recorded like the others.
+  bodies carry their kinematic state and their load history; inner cylinders created by
+  `createInnerCylinderWall()` (`ShapeKind::innerCylinder`) are such fixed finite bodies and are
+  recorded like the others (a native movable inner cylinder is written as an ordinary `body`
+  record).
   `readCheckpoint()` also refuses,
   before changing anything, a record the receiving build cannot restore exactly: in a build
   without `MOBILE_INFINITE`, where pe's velocity setters skip fixed bodies, a fixed body whose
