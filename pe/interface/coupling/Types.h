@@ -252,7 +252,8 @@ struct LubricationConfig
    double absoluteCutoff  = 1e-2;   //!< The legacy absolute cutoff (cutoffFactor = 0), > 0.
    double meshWidth       = 0.0;    //!< The CFD mesh width (0: none).
    double meshClampFactor = 0.0;    //!< h_cut <= meshClampFactor * meshWidth (0: no clamp);
-                                    //!< a positive clamp needs a positive meshWidth.
+                                    //!< with a model other than off a positive clamp needs a
+                                    //!< positive meshWidth (with off it is not checked).
    double epsCritical     = 0.1;    //!< h_c / a_ref: the slip length and saturation gap.
    double minGap          = 1e-8;   //!< The numerical gap floor, > 0.
    double alphaImpulseCap = 1.0;    //!< Impulse cap factor (explicitCapped only), > 0.

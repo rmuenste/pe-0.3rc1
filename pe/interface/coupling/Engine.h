@@ -58,6 +58,20 @@
 //*************************************************************************************************
 
 
+//*************************************************************************************************
+/*!\brief Defined (to 1) by the coupling API with cylinder walls and the lubrication setup.
+ * \ingroup coupling
+ *
+ * The functions and types this adds (Engine::createCylinderWall(), createInnerCylinderWall(),
+ * setWallRotation(), isWall(), configureLubrication(), lubrication(), LubricationConfig,
+ * BodyState::wall, ShapeKind::innerCylinder, Setting::lubrication, BuildInfo::lubricationStage)
+ * are not present in older pe versions with the coupling API; a client that needs them tests this
+ * macro.
+ */
+#define PE_COUPLING_WALLS_AND_LUBRICATION 1
+//*************************************************************************************************
+
+
 namespace pe {
 
 namespace coupling {
