@@ -263,8 +263,14 @@ make the whole library build under any solver: under `pe::response::FFDSolver`, 
   `createInnerCylinderWall( ... )` a fixed `InnerCylinder`, a closed cylindrical container
   (lateral surface and both end caps; bodies live inside). The axis need not be normalized; pe's
   cylinders have their axis along the local x axis, so the Engine sets the orientation that
-  rotates x onto the given axis (for an axis along z the rotated x axis is exact up to one
-  rounding, about 6e-17 in its x component). One process only (not implemented on several).
+  rotates x onto the given axis u: the half-way quaternion normalize( 1 + u_x, 0, -u_z, u_y )
+  (no angle from `acos()`, which loses the tilt of an axis close to x), for u_x < 0 composed of
+  a half turn about z and the half-way quaternion from -x onto u. `pe-coupling-walls-api` checks
+  |R e_x - u| <= 4 eps for axes close to +x and -x (tilts 1e-8 and 1e-5), along each coordinate
+  axis and inclined: measured at most 2.2e-16 (one eps), also for the z axis; the angular velocity
+  of `setWallRotation()` is parallel to R e_x to the same accuracy. One process only (not
+  implemented on several). The feature is announced by the macro
+  `PE_COUPLING_WALLS_AND_LUBRICATION` (defined as 1 in `Engine.h`).
 - `setWallRotation( wall, Omega )` prescribes the rotation of such a cylinder about its axis: the
   wall stays fixed (infinite mass) and gets the angular velocity Omega times the unit axis given
   at creation. pe uses a fixed body's velocity as the surface velocity in its contacts (friction
@@ -275,7 +281,10 @@ make the whole library build under any solver: under `pe::response::FFDSolver`, 
   velocities, so a restart that recreates the walls in the same order and reads the checkpoint
   continues bit for bit (`pe-coupling-walls-cpwrite`/`-cpread`).
 - **Walls.** `BodyState::wall` (and `isWall()`) marks planes, inner cylinders and the cylinders
-  created by `createCylinderWall()` (a process-wide registry, like pe's world). A CFD code does
+  created by `createCylinderWall()` (a process-wide registry, like pe's world; a record matches
+  only the body object it was made for, by system id, address and type, and the records of
+  destroyed bodies are dropped when the next wall is created. pe's ids grow monotonically; only
+  its native binary reader restores the id counter). A CFD code does
   not couple walls to its fluid: its mesh ends at them. The selections are unchanged (walls are
   fixed, so `Selection::movable` excludes them; `Selection::all` includes them).
   `ShapeKind::innerCylinder` is new (inner cylinders were `other`).
@@ -283,7 +292,11 @@ make the whole library build under any solver: under `pe::response::FFDSolver`, 
   (`MaxContacts::collideSphereInnerCylinder()`, which also creates contacts at a positive gap
   below `wallThreshold`). **pe's lubrication add-on has sphere-sphere and sphere-plane pairs
   only: there is no lubrication between a sphere and a cylinder wall** (a later extension of the
-  add-on).
+  add-on). Tested (`pe-coupling-walls-lubrication`): a sphere pressed against a rotating bob, the
+  lateral surface of a rotating inner cylinder (centred and away from the origin) and its end
+  cap behaves bit for bit the same over 60 steps with lubrication off and with `kroupaDeficit`:
+  the inner cylinder's positive-gap contacts stay ordinary hard contacts, and no lubrication acts
+  on cylinder walls.
 
 Other shapes are created with native pe calls; the Engine enumerates and couples them all the
 same.
@@ -831,7 +844,9 @@ All in `tests/interface/`, each scenario in its own process, label `coupling`
 | `pe-coupling-checkpoint-errors` | error paths against a differing live state with a pending load (nothing may change), worlds out of scope (union, planes moving or rotating at 0.01 and at a sub-tolerance 1e-9), stream settings (hex, noskipws, pending width, fill, comma locale), build without checkpoint support |
 | `pe-coupling-lubrication-api`/`-off`/`-native` | lubrication through the API and through pe's native setup: the same trajectory bit for bit; slower approaches of a sphere pair and of a sphere to a plane than off |
 | `pe-coupling-lubrication-refuse`, `-nostage` | the refusals (invalid values, clamp without mesh width, after the first body; nothing changes), the getter; a solver without the stage refuses an enabled model |
-| `pe-coupling-walls-api`, `-contact` | cylinder walls: creation along several axes, the wall flag, refusals; a sphere pressed against the bob, the inner cylinder's lateral surface and its end cap, at rest and rotating with +-Omega (dragged along the surface velocity, spin from the contact point) |
+| `pe-coupling-lubrication-models` | `full` and `legacy` read back through `lubrication()` and give trajectories different from `deficit`'s |
+| `pe-coupling-walls-api`, `-contact` | cylinder walls: the orientation to 4 eps for axes close to +x and -x, along the axes and inclined, the rotation axis, the wall flag, the registry after a world clear, refusals; a sphere pressed against the bob, the inner cylinder's lateral surface and its end cap, at rest and rotating with +-Omega (dragged along the surface velocity, spin from the contact point) |
+| `pe-coupling-walls-lubrication` | the wall contact cases with the wall rotating, 60 steps: bit for bit the same with lubrication off and with `kroupaDeficit` |
 | `pe-coupling-walls-cpwrite`/`-cpread` | a restart with a rotating bob and an inner cylinder bit for bit |
 | `pe-coupling-mpi`, `pe-coupling-mpi-single` | two ranks: synchronization before the first step (creation only, and after a handle replacement), relaxation across the cut, API planes with equal ids, shadow copies reported and classified, refusals, exclusive section; one rank: fully functional, a sphere resting on an API plane |
 

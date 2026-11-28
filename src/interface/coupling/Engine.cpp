@@ -272,14 +272,64 @@ inline SlabTopology& slabTopology()
 
 
 //*************************************************************************************************
-/*!\brief The cylinder walls created by Engine::createCylinderWall() and
- *        createInnerCylinderWall() in this process: system id -> unit axis (pe's real, as given
- *        at creation). Process-wide like pe's world (a later Engine handle keeps them).
+/*!\brief A cylinder wall created by Engine::createCylinderWall() or createInnerCylinderWall().
  */
-inline std::map<id_t,Vec3>& cylinderWalls()
+struct CylinderWallRecord
 {
-   static std::map<id_t,Vec3> walls;
+   const RigidBody* body;   //!< The body the record was made for (compared, never dereferenced).
+   GeomType type;           //!< cylinderType or innerCylinderType.
+   Vec3 axis;               //!< The unit axis as given at creation (pe's real).
+};
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief The cylinder walls of this process, by system id. Process-wide like pe's world (a later
+ *        Engine handle keeps them).
+ *
+ * pe's system ids grow monotonically, except that pe's native binary reader restores the id
+ * counter, so an id can be reused after a native reload. A record therefore matches only the
+ * object it was made for (address and type, see findCylinderWall()), and the records of bodies
+ * that no longer exist are dropped whenever a wall is created (pruneCylinderWalls()); after a
+ * native reload, Engine::acknowledgeWorldReload() drops all records (a new object may even get
+ * the address of a destroyed one).
+ */
+inline std::map<id_t,CylinderWallRecord>& cylinderWalls()
+{
+   static std::map<id_t,CylinderWallRecord> walls;
    return walls;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief The record of a body if it is a registered cylinder wall, else nullptr.
+ */
+inline const CylinderWallRecord* findCylinderWall( ConstBodyID body )
+{
+   if( body->getType() != cylinderType && body->getType() != innerCylinderType )
+      return nullptr;
+   const auto it( cylinderWalls().find( body->getSystemID() ) );
+   if( it == cylinderWalls().end() || it->second.body != body || it->second.type != body->getType() ||
+       !body->isFixed() )
+      return nullptr;
+   return &it->second;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Drops the records of bodies that are not in pe's body storage (any more).
+ */
+inline void pruneCylinderWalls()
+{
+   auto& storage( theCollisionSystem()->getBodyStorage() );
+   for( auto it=cylinderWalls().begin(); it!=cylinderWalls().end(); ) {
+      bool alive( false );
+      for( auto b=storage.begin(); b!=storage.end() && !alive; ++b )
+         alive = ( b->getSystemID() == it->first && ConstBodyID( *b ) == it->second.body );
+      it = alive ? std::next( it ) : cylinderWalls().erase( it );
+   }
 }
 //*************************************************************************************************
 
@@ -290,8 +340,7 @@ inline std::map<id_t,Vec3>& cylinderWalls()
 inline bool isWallBody( ConstBodyID body )
 {
    return body->getType() == planeType || body->getType() == innerCylinderType ||
-          ( body->getType() == cylinderType && body->isFixed() &&
-            cylinderWalls().count( body->getSystemID() ) != 0 );
+          findCylinderWall( body ) != nullptr;
 }
 //*************************************************************************************************
 
@@ -1923,16 +1972,20 @@ BodyId Engine::Impl::createCylinder( const char* function, bool inner, const Vec
    const Vec3 unit( ax / len, ay / len, az / len );
 
    // pe's cylinders have their axis along the body's local x axis: the orientation rotates the
-   // x axis onto the given axis (about x cross axis; an axis opposite to x turns about z)
+   // x axis onto the given axis u. The half-way quaternion (1 + x.u, x cross u) = (1 + u_x, 0,
+   // -u_z, u_y), normalized, does that exactly up to rounding, without the lost tilt of an angle
+   // from acos() near u = x; it degenerates for u_x near -1, so for u_x < 0 the rotation is
+   // composed of a half turn about z (x onto -x) and the half-way quaternion from -x onto u,
+   // (1 - u_x, 0, u_z, -u_y). Exactly +x gives the identity, exactly -x the half turn about z.
+   const auto halfWay = []( real w, real j, real k ) {
+      const real n( std::sqrt( w*w + j*j + k*k ) );
+      return Quat( w / n, real(0), j / n, k / n );
+   };
    Quat q;
-   if( unit[0] < real(0) && unit[1] == real(0) && unit[2] == real(0) ) {
-      q = Quat( real(0), real(0), real(0), real(1) );
-   }
-   else if( !( unit[0] == real(1) && unit[1] == real(0) && unit[2] == real(0) ) ) {
-      const Vec3 rotAxis( real(0), -unit[2], unit[1] );
-      const real angle( std::acos( std::max( real(-1), std::min( real(1), unit[0] ) ) ) );
-      q = Quat( rotAxis.getNormalized(), angle );
-   }
+   if( unit[0] >= real(0) )
+      q = halfWay( real(1) + unit[0], -unit[2], unit[1] );
+   else
+      q = halfWay( real(1) - unit[0], unit[2], -unit[1] ) * Quat( real(0), real(0), real(0), real(1) );
 
    BodyID body( nullptr );
    if( inner ) {
@@ -1949,7 +2002,8 @@ BodyId Engine::Impl::createCylinder( const char* function, bool inner, const Vec
    }
    body->setFixed( true );
    body->setOrientation( q );
-   cylinderWalls()[body->getSystemID()] = unit;
+   pruneCylinderWalls();
+   cylinderWalls()[body->getSystemID()] = CylinderWallRecord{ body, body->getType(), unit };
    prepared_ = false;
    return body->getSystemID();
 }
@@ -2026,8 +2080,8 @@ void Engine::setWallRotation( BodyId wall, double angularSpeed )
    const char* const function( "setWallRotation" );
    requireNoExclusiveSection( function );
    const BodyID body( impl_->findLocal( function, wall ) );
-   const auto it( cylinderWalls().find( body->getSystemID() ) );
-   if( it == cylinderWalls().end() || !body->isFixed() )
+   const CylinderWallRecord* record( findCylinderWall( body ) );
+   if( record == nullptr )
       throw std::invalid_argument( where( function ) + "body " + idString( wall ) + " is not a "
                                    "cylinder wall (createCylinderWall(), createInnerCylinderWall())" );
    if( !finiteReal( angularSpeed ) )
@@ -2037,7 +2091,7 @@ void Engine::setWallRotation( BodyId wall, double angularSpeed )
                              "(PE_MOBILE_INFINITE=OFF): a fixed body ignores a velocity" );
 #else
    body->setLinearVel( Vec3( 0, 0, 0 ) );
-   body->setAngularVel( it->second * real( angularSpeed ) );
+   body->setAngularVel( record->axis * real( angularSpeed ) );
    impl_->prepared_ = false;
 #endif
 }
@@ -2456,9 +2510,14 @@ void Engine::addLoad( BodyId id, const Vec3d& force, const Vec3d& torque )
  * matches the Engine's empty load history: bodies created by pe's reader start without it
  * anyway (the reader does not save it), and a body that survived or was given a fluid force
  * natively since is reset to the same state. The kinematic state is not touched.
+ *
+ * The cylinder-wall records (createCylinderWall(), createInnerCylinderWall()) are dropped: the
+ * reader creates new body objects, and a restored id may name another body. Cylinders of the
+ * reloaded world are therefore not walls for the Engine; recreate walls through the API.
  */
 void Engine::acknowledgeWorldReload()
 {
+   cylinderWalls().clear();
    auto& storage( theCollisionSystem()->getBodyStorage() );
    for( auto it=storage.begin(); it!=storage.end(); ++it )
       it->setPrevFluidForce( false, Vec3(), Vec3() );

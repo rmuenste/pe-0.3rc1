@@ -14,6 +14,9 @@
  *     sideways; rotating, it is dragged along the wall's surface velocity (never faster) and
  *     spins as the friction at the contact point demands (the cap case checks the contact
  *     point's height through the sign of the spin), mirrored for -Omega.
+ *   - lubwalls: the contact cases with the wall rotating, 60 steps, are bit for bit the same with
+ *     lubrication off and with kroupaDeficit (pe's add-on has no sphere-cylinder pair; the inner
+ *     cylinder's positive-gap contacts stay ordinary hard contacts).
  *   - cpwrite <cp> <ref> / cpread <cp> <ref>: a rotating bob with two spheres against it; 10
  *     steps, checkpoint, 10 more steps (reference); a fresh process recreates the walls and the
  *     spheres, sets the rotation, reads the checkpoint and must continue bit for bit.
@@ -22,6 +25,7 @@
 
 #include <pe/core.h>
 #include <pe/interface/coupling/Engine.h>
+#include <pe/util/Checkpointer.h>
 
 #include <algorithm>
 #include <cmath>
@@ -91,16 +95,38 @@ static void api( pc::Engine& engine )
    engine.bodyIds( pc::Selection::all, ids );
    expect( ids.size() == 4, "all bodies include the walls" );
 
-   // further axes: opposite to pe's x axis, along it, inclined
-   for( const pc::Vec3d& axis : { pc::Vec3d{ { -2.0, 0.0, 0.0 } }, pc::Vec3d{ { 3.0, 0.0, 0.0 } },
-                                  pc::Vec3d{ { 1.0, 1.0, 0.0 } }, pc::Vec3d{ { 0.0, -1.0, 0.0 } } } ) {
-      const pc::BodyId w( engine.createCylinderWall( pc::Vec3d{ { 5.0, 5.0, 5.0 } }, axis, 0.1, 0.2,
-                                                     mat ) );
-      const pc::Vec3d a( rotate( engine.state( w ).orientation, pc::Vec3d{ { 1.0, 0.0, 0.0 } } ) );
+   // the axis of the orientation: R e_x equals the unit axis to 4 eps for axes close to +x and -x,
+   // along z, along the other axes and inclined; setWallRotation() turns about R e_x
+   const double tol( 4.0 * std::numeric_limits<double>::epsilon() );
+   double worst( 0.0 ), worstW( 0.0 ), zErr( 0.0 );
+   const std::vector<pc::Vec3d> axes{ pc::Vec3d{ { 1.0, 1e-8, 0.0 } }, pc::Vec3d{ { 1.0, 0.0, 1e-5 } },
+                                      pc::Vec3d{ { -1.0, 1e-8, 0.0 } }, pc::Vec3d{ { -1.0, 0.0, 1e-5 } },
+                                      pc::Vec3d{ { 0.0, 0.0, 1.0 } }, pc::Vec3d{ { 0.0, 0.0, -1.0 } },
+                                      pc::Vec3d{ { 1.0, 1.0, 0.0 } }, pc::Vec3d{ { 0.0, -1.0, 0.0 } },
+                                      pc::Vec3d{ { -2.0, 0.0, 0.0 } }, pc::Vec3d{ { 3.0, 0.0, 0.0 } },
+                                      pc::Vec3d{ { 0.3, -0.4, 0.866 } }, pc::Vec3d{ { -0.7, 0.2, -0.1 } } };
+   for( std::size_t i=0; i<axes.size(); ++i ) {
+      const pc::Vec3d& axis( axes[i] );
+      const pc::BodyId w( ( i % 2 == 0 )
+                          ? engine.createCylinderWall( pc::Vec3d{ { 5.0, 5.0, 5.0 } }, axis, 0.1, 0.2, mat )
+                          : engine.createInnerCylinderWall( pc::Vec3d{ { 5.0, 5.0, 5.0 } }, axis, 0.1, 0.2, mat ) );
+      engine.setWallRotation( w, 2.0 );
+      const pc::BodyState st( engine.state( w ) );
+      const pc::Vec3d a( rotate( st.orientation, pc::Vec3d{ { 1.0, 0.0, 0.0 } } ) );
       const double n( std::sqrt( axis[0]*axis[0] + axis[1]*axis[1] + axis[2]*axis[2] ) );
-      expect( std::fabs( a[0] - axis[0]/n ) < 1e-15 && std::fabs( a[1] - axis[1]/n ) < 1e-15 &&
-              std::fabs( a[2] - axis[2]/n ) < 1e-15, "a cylinder wall along a further axis" );
+      double err( 0.0 ), errW( 0.0 );
+      for( int k=0; k<3; ++k ) {
+         err  = std::max( err, std::fabs( a[k] - axis[k]/n ) );
+         errW = std::max( errW, std::fabs( st.angularVelocity[k] / 2.0 - a[k] ) );
+      }
+      worst = std::max( worst, err );
+      worstW = std::max( worstW, errW );
+      if( i == 4 ) zErr = err;
+      expect( err <= tol, "the cylinder's axis R e_x is the given axis to 4 eps (axis " + std::to_string( i ) + ")" );
+      expect( errW <= tol, "setWallRotation() turns about R e_x to 4 eps (axis " + std::to_string( i ) + ")" );
    }
+   std::printf( "pe_coupling_walls_test api: largest |R e_x - u| %.3e, |w/Omega - R e_x| %.3e, z axis %.3e "
+                "(4 eps = %.3e)\n", worst, worstW, zErr, tol );
 
    // refusals
    const double nan( std::numeric_limits<double>::quiet_NaN() );
@@ -127,6 +153,53 @@ static void api( pc::Engine& engine )
            rb.linearVelocity == zero, "setWallRotation(): Omega times the unit axis, no translation" );
    engine.setWallRotation( outer, -1.5 );
    expect( engine.state( outer ).angularVelocity[2] == -1.5, "an inner cylinder wall rotates as well" );
+
+   // a registry entry matches only its own body: after the world is cleared, natively created fixed
+   // cylinders are not walls (pe's ids grow monotonically; only its native binary reader restores
+   // the id counter, and then the record's body address no longer matches)
+   {
+      const pe::id_t old( static_cast<pe::id_t>( bob ) );
+      pe::theWorld()->clear();
+      bool anyWall( false ), reused( false );
+      for( int i=0; i<4; ++i ) {
+         pe::CylinderID c( pe::createCylinder( 900 + i, pe::Vec3( 0, 0, 0 ), 0.5, 2.0,
+                                               static_cast<pe::MaterialID>( mat ) ) );
+         c->setFixed( true );
+         anyWall = anyWall || engine.isWall( c->getSystemID() );
+         reused = reused || ( c->getSystemID() == old );
+      }
+      expect( !anyWall, "native fixed cylinders created after the world was cleared are not walls" );
+      std::printf( "pe_coupling_walls_test api: an id of a destroyed wall was %sreused\n", reused ? "" : "not " );
+      // a new wall prunes the records of destroyed bodies; the new one is a wall
+      const pc::BodyId fresh( engine.createCylinderWall( zero, zAxis, 0.5, 2.0, mat ) );
+      expect( engine.isWall( fresh ), "a wall created after the clear is a wall" );
+      expectThrows<std::invalid_argument>( [&]() { engine.setWallRotation( static_cast<pc::BodyId>( old ), 1.0 ); },
+                                           "rotating a destroyed wall", "" );
+   }
+
+   // an id reused after a native reload (pe's binary reader restores the id counter): the
+   // native-reload procedure ends with acknowledgeWorldReload(), which drops the wall records, so
+   // a native fixed cylinder with the id of a destroyed wall is not a wall
+   {
+      pe::theWorld()->clear();
+      const pc::MaterialId m2( engine.createMaterial( "wallsReload", 1000.0, 0.0, 0.5, 0.5 ) );
+      engine.createSphere( pc::Vec3d{ { 3.0, 0.0, 0.0 } }, 0.05, m2 );
+      const std::string dir( "./_coupling_walls_reload" ), name( "walls" );
+      pe::writeCheckpoint( dir, name );
+      const pc::BodyId w( engine.createCylinderWall( zero, zAxis, 0.5, 2.0, m2 ) );
+      expect( engine.isWall( w ), "the wall before the reload" );
+      pe::readCheckpoint( dir, name );   // destroys the wall, restores the id counter
+      engine.acknowledgeWorldReload();
+      pe::CylinderID c( pe::createCylinder( 950, pe::Vec3( 0, 0, 0 ), 0.5, 2.0,
+                                            static_cast<pe::MaterialID>( m2 ) ) );
+      c->setFixed( true );
+      std::printf( "pe_coupling_walls_test api: after a native reload a new cylinder got %s id\n",
+                   static_cast<pc::BodyId>( c->getSystemID() ) == w ? "the wall's" : "another" );
+      expect( static_cast<pc::BodyId>( c->getSystemID() ) == w, "the native reload reuses the wall's id" );
+      expect( !engine.isWall( c->getSystemID() ), "a native cylinder with the reused id of a wall is not a wall" );
+      expectThrows<std::invalid_argument>( [&]() { engine.setWallRotation( c->getSystemID(), 1.0 ); },
+                                           "rotating the native cylinder with the reused id", "is not a cylinder wall" );
+   }
 }
 //*************************************************************************************************
 
@@ -134,10 +207,16 @@ static void api( pc::Engine& engine )
 //*************************************************************************************************
 /*!\brief One contact case; returns the sphere's state after 20 steps of 1e-3.
  */
-static pc::BodyState contactCase( const std::string& which, double omega )
+static pc::BodyState contactCase( const std::string& which, double omega, int steps = 20,
+                                  bool lubrication = false, std::string* trace = nullptr )
 {
    std::unique_ptr<pc::Engine> handle( new pc::Engine() );
    pc::Engine& engine( *handle );
+   engine.setFluidViscosity( 1.0 );
+   pc::LubricationConfig lub;
+   if( lubrication )
+      lub.model = pc::LubricationModel::kroupaDeficit;
+   engine.configureLubrication( lub );
    static int count( 0 );
    const pc::MaterialId mat( engine.createMaterial( "walls" + std::to_string( count++ ),
                                                     1000.0, 0.0, 0.5, 0.5 ) );
@@ -163,8 +242,17 @@ static pc::BodyState contactCase( const std::string& which, double omega )
       sphere = engine.createSphere( pc::Vec3d{ { 0.3, 0.0, -0.95 } }, 0.05, mat );
    }
    engine.setWallRotation( wall, omega );
-   for( int i=0; i<20; ++i )
+   std::ostringstream oss;
+   for( int i=0; i<steps; ++i ) {
       engine.advance( 1.0e-3 );
+      const pc::BodyState t( engine.state( sphere ) );
+      for( double x : t.position ) oss << ' ' << std::hexfloat << x;
+      for( double x : t.linearVelocity ) oss << ' ' << std::hexfloat << x;
+      for( double x : t.angularVelocity ) oss << ' ' << std::hexfloat << x;
+      oss << '\n';
+   }
+   if( trace != nullptr )
+      *trace = oss.str();
    const pc::BodyState s( engine.state( sphere ) );
    pe::theWorld()->clear();
    return s;
@@ -210,6 +298,23 @@ static void contact()
                          std::fabs( centred.angularVelocity[k] - shifted.angularVelocity[k] ) } );
    std::printf( "pe_coupling_walls_test shifted: largest velocity difference to the centred case %.3e\n", diff );
    expect( diff < 1e-9, "an inner cylinder away from the origin: the same response as the centred one" );
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief pe's lubrication add-on does not act on cylinder walls: the contact cases with the wall
+ *        rotating are bit for bit the same with lubrication off and with kroupaDeficit (60 steps).
+ */
+static void lubwalls()
+{
+   for( const std::string which : { "bob", "inner", "cap", "shifted" } ) {
+      std::string off, on;
+      contactCase( which, 2.0, 60, false, &off );
+      contactCase( which, 2.0, 60, true, &on );
+      expect( !off.empty() && off == on, which + ": with a rotating wall, lubrication off and kroupaDeficit give the "
+              "same 60 steps bit for bit (no lubrication on cylinder walls)" );
+   }
 }
 //*************************************************************************************************
 
@@ -261,6 +366,9 @@ int main( int argc, char** argv )
    else if( mode == "contact" ) {
       contact();
    }
+   else if( mode == "lubwalls" ) {
+      lubwalls();
+   }
    else if( ( mode == "cpwrite" || mode == "cpread" ) && argc > 3 ) {
       pc::Engine engine;
       pc::BodyId a( 0 ), b( 0 );
@@ -290,7 +398,7 @@ int main( int argc, char** argv )
       }
    }
    else {
-      std::fprintf( stderr, "usage: %s api | contact | cpwrite <cp> <ref> | cpread <cp> <ref>\n", argv[0] );
+      std::fprintf( stderr, "usage: %s api | contact | lubwalls | cpwrite <cp> <ref> | cpread <cp> <ref>\n", argv[0] );
       return 2;
    }
    std::printf( "pe_coupling_walls_test %s: %s (%d failed checks)\n", mode.c_str(),
