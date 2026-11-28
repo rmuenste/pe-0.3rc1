@@ -2107,8 +2107,9 @@ void MaxContacts::collideSphereCylinder( SphereID s, CylinderID c, CC& contacts 
  * \param contacts Contact container for the generated contacts.
  * \return void
  *
- * Up to three contacts: the lateral surface (if the sphere's centre is off the axis) and the
- * nearer end cap. Each has the normal from the wall towards the sphere (into the container)
+ * Up to three contacts: the lateral surface (if the sphere's centre is off the axis) and each
+ * end cap within the contact band (both caps in a container hardly longer than the sphere; the
+ * lower cap first). Each has the normal from the wall towards the sphere (into the container)
  * and the contact point halfway between the sphere's surface and the wall, in global
  * coordinates; a contact is created below contactThreshold and, as pe does for this container,
  * at a positive gap below wallThreshold + contactThreshold.
@@ -2146,21 +2147,25 @@ void MaxContacts::collideSphereInnerCylinder( SphereID s, InnerCylinderID c, CC&
       }
    }
 
-   // The nearer end cap
+   // The end caps, each one that qualifies (the lower cap first): in a container hardly longer
+   // than the sphere both caps can be within the contact band, and a sphere pushed towards the
+   // farther one must not pass through it
    const real hlength( c->getLength() * real(0.5) );
-   const bool lower( rPos[0] <= real(0) );
-   const real dist( lower ? hlength + ( rPos[0] - s->getRadius() )
-                          : hlength - ( rPos[0] + s->getRadius() ) );
-   if( dist < contactThreshold || dist < wallThreshold + contactThreshold ) {
-      const Vec3 localNormal( lower ? real(1) : real(-1), 0, 0 );
-      const Vec3 lPos( lower ? -hlength + real(0.5) * dist : hlength - real(0.5) * dist,
-                       rPos[1], rPos[2] );
-      const Vec3 normal( c->getRotation() * localNormal );
-      const Vec3 contactPoint( c->getPosition() + c->getRotation() * lPos );
-      contacts.addVertexFaceContact( s, c, contactPoint, normal, dist );
-      pe_LOG_DEBUG_SECTION( log ) {
-         log << "      Contact created between sphere " << s->getID()
-             << " and an end cap of inner cylinder " << c->getID() << " (dist=" << dist << ")";
+   for( int cap=0; cap<2; ++cap ) {
+      const bool lower( cap == 0 );
+      const real dist( lower ? hlength + ( rPos[0] - s->getRadius() )
+                             : hlength - ( rPos[0] + s->getRadius() ) );
+      if( dist < contactThreshold || dist < wallThreshold + contactThreshold ) {
+         const Vec3 localNormal( lower ? real(1) : real(-1), 0, 0 );
+         const Vec3 lPos( lower ? -hlength + real(0.5) * dist : hlength - real(0.5) * dist,
+                          rPos[1], rPos[2] );
+         const Vec3 normal( c->getRotation() * localNormal );
+         const Vec3 contactPoint( c->getPosition() + c->getRotation() * lPos );
+         contacts.addVertexFaceContact( s, c, contactPoint, normal, dist );
+         pe_LOG_DEBUG_SECTION( log ) {
+            log << "      Contact created between sphere " << s->getID()
+                << " and an end cap of inner cylinder " << c->getID() << " (dist=" << dist << ")";
+         }
       }
    }
 }
