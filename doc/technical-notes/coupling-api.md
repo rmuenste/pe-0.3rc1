@@ -345,6 +345,15 @@ viscosity is the one of `setFluidViscosity()`. `lubrication()` returns what is i
   own world (nothing is summed across processes).
 - pe keeps no lubrication state between steps (the per-contact weights live for one step), so a
   checkpoint needs none; a restart configures the same values before recreating the bodies.
+- A plane pads its detection box by the lubrication band of the largest registered sphere radius
+  when the box is computed, i.e. at its creation (usually before the spheres, radius 0) and at the
+  end of every pe step. `advance()` therefore recomputes the boxes of all planes before stepping
+  (`RigidBody::refreshBoundingBox()`, the box only), so the first step after a creation, a
+  `readCheckpoint()` or a native reload sees the same boxes as a step of an uninterrupted run; with
+  lubrication off the box is the creation box bit for bit. A restart with a sphere-plane pair in the
+  outer band of the plane's box continues bit for bit (`pe-coupling-lubrication-plane-legacy-*`,
+  `-full-*`). Spheres pad by their own radius and cylinder walls get no lubrication padding, so no
+  other body depends on the creation order.
 - One scalar mesh width for the whole world: exact only for a uniform mesh.
 
 ## Enumeration and state
@@ -859,6 +868,7 @@ All in `tests/interface/`, each scenario in its own process, label `coupling`
 | `pe-coupling-checkpoint-errors` | error paths against a differing live state with a pending load (nothing may change), worlds out of scope (union, planes moving or rotating at 0.01 and at a sub-tolerance 1e-9), stream settings (hex, noskipws, pending width, fill, comma locale), build without checkpoint support |
 | `pe-coupling-lubrication-api`/`-off`/`-native` | lubrication through the API and through pe's native setup: the same trajectory bit for bit; slower approaches of a sphere pair and of a sphere to a plane than off |
 | `pe-coupling-lubrication-refuse`, `-nostage` | the refusals (invalid values, clamp without mesh width, after the first body; nothing changes), the getter; a solver without the stage refuses an enabled model |
+| `pe-coupling-lubrication-plane-legacy-write`/`-read`, `-full-*` | a sphere above a plane created before it, the gap in the outer band of the plane's box: the first step sees the pair, a restart in a fresh process continues bit for bit (legacy and kroupa2016) |
 | `pe-coupling-lubrication-models` | `full` and `legacy` read back through `lubrication()` and give trajectories different from `deficit`'s |
 | `pe-coupling-walls-api`, `-contact` | cylinder walls: the orientation to 4 eps for axes close to +x and -x, along the axes and inclined, the rotation axis, the wall flag, the registry after a world clear, refusals; a sphere pressed against the bob, the inner cylinder's lateral surface and its end cap, at rest and rotating with +-Omega (dragged along the surface velocity, spin from the contact point) |
 | `pe-coupling-walls-shortcap` | a sphere in an inner cylinder of length 0.015020 (radius 0.0075, both end caps within the contact band), gravity +x and -x: it stays inside |

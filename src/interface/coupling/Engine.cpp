@@ -2798,6 +2798,15 @@ void Engine::advance( double dt, unsigned int substeps )
 
    detail::ActiveCollisionSystem& cs( *theCollisionSystem() );
    const DiagnosticsOffScope quiet( cs );
+   // A plane pads its detection box by the lubrication band of the largest registered sphere
+   // radius (PlaneBase::calcBoundingBox()) when the box is computed: at creation (before the
+   // spheres, radius 0) and at the end of every pe step. Recomputing the boxes of the planes here
+   // makes the first step after a creation, readCheckpoint() or a native reload see the same box
+   // as a step of an uninterrupted run (with lubrication off the box is the creation box bit for
+   // bit). Only the box: the plane's normal, offset and position are not touched.
+   for( auto it=cs.getBodyStorage().begin(); it!=cs.getBodyStorage().end(); ++it )
+      if( it->getType() == planeType )
+         it->refreshBoundingBox();
    for( unsigned int i=0; i<substeps; ++i ) {
       if( parallelRun() && slabTopology().decomposed &&
           ( processCount() > 2 || impl_->closingPlane() ) ) {

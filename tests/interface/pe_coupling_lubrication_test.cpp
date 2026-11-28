@@ -17,6 +17,9 @@
  *     more slowly than in the off run.
  *   - models <api file>: full and legacy read back through lubrication() and give trajectories
  *     that differ from deficit's.
+ *   - planecp-write/planecp-read <legacy|full> <cp> <ref>: a sphere above a plane created before
+ *     it, the gap in the outer band of the plane's detection box; the first step sees the pair,
+ *     a restart in a fresh process continues bit for bit.
  *   - refuse: the refusals (invalid values, a mesh clamp without a mesh width, a body exists),
  *     the store unchanged after each, the getter, buildInfo() and isSupported().
  *   - nostage: linked with a solver without the lubrication stage: isSupported() is false and
@@ -257,6 +260,44 @@ static void refuse( pc::Engine& engine )
 //*************************************************************************************************
 
 
+//*************************************************************************************************
+/*!\brief A sphere above a plane created BEFORE it, the gap in the outer band of the plane box:
+ *        between the sphere's own padding (cutoffFactor a = 0.025) and the sum of both paddings,
+ *        inside the cutoff plus the blend band (0.026). Returns the sphere's state line.
+ */
+static pc::BodyId planeSetup( pc::Engine& engine, pc::LubricationModel model )
+{
+   pc::LubricationConfig config;
+   config.model = model;
+   engine.configureLubrication( config );
+   engine.setGravity( zero );
+   engine.setFluidViscosity( 1.0 );
+   const pc::MaterialId mat( engine.createMaterial( "lubPlane", 1000.0, 0.0, 0.1, 0.1 ) );
+   engine.createPlane( pc::Vec3d{ { 0.0, 0.0, 1.0 } }, 0.0, mat, 100 );   // before the sphere
+   const pc::BodyId s( engine.createSphere( pc::Vec3d{ { 0.0, 0.0, 0.05 + 0.0255 } }, 0.05, mat, 1 ) );
+   engine.setKinematicState( s, pc::KinematicState{ engine.state( s ).position,
+                                                    pc::Quatd{ { 1.0, 0.0, 0.0, 0.0 } },
+                                                    pc::Vec3d{ { 0.0, 0.0, -0.1 } }, zero } );
+   return s;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief The state of a body as one hexadecimal line.
+ */
+static std::string hexState( pc::Engine& engine, pc::BodyId id )
+{
+   const pc::BodyState st( engine.state( id ) );
+   std::ostringstream oss;
+   for( double x : st.position ) oss << ' ' << std::hexfloat << x;
+   for( double x : st.linearVelocity ) oss << ' ' << std::hexfloat << x;
+   for( double x : st.angularVelocity ) oss << ' ' << std::hexfloat << x;
+   return oss.str();
+}
+//*************************************************************************************************
+
+
 int main( int argc, char** argv )
 {
    const std::string mode( argc > 1 ? argv[1] : "" );
@@ -323,6 +364,41 @@ int main( int argc, char** argv )
          expect( wellFormed( lines ) && lines != deficit && lines.back() != deficit.back(),
                  std::string( m.second ) + ": a trajectory different from deficit's" );
          pe::theWorld()->clear();
+      }
+   }
+   else if( ( mode == "planecp-write" || mode == "planecp-read" ) && argc > 4 ) {
+      // a restart with a sphere-plane pair in the outer band of the plane's detection box
+      const std::string name( argv[2] );
+      const pc::LubricationModel model( name == "legacy" ? pc::LubricationModel::legacy
+                                                         : pc::LubricationModel::kroupa2016 );
+      const pc::BodyId s( planeSetup( engine, model ) );
+      if( mode == "planecp-write" ) {
+         engine.advance( 1.0e-3 );
+         // the first step sees the pair: the lubrication impulse reduces the approach
+         const double vz( engine.state( s ).linearVelocity[2] );
+         std::printf( "pe_coupling_lubrication_test %s %s: after the first step u_z = %.17g (free: -0.1)\n",
+                      mode.c_str(), name.c_str(), vz );
+         expect( vz > -0.1, name + ": the first step sees the sphere-plane pair (lubrication impulse not zero)" );
+         for( int i=1; i<5; ++i ) engine.advance( 1.0e-3 );
+         {
+            std::ofstream cp( argv[3] );
+            engine.writeCheckpoint( cp );
+         }
+         for( int i=0; i<5; ++i ) engine.advance( 1.0e-3 );
+         std::ofstream ref( argv[4] );
+         ref << hexState( engine, s ) << '\n';
+      }
+      else {
+         {
+            std::ifstream cp( argv[3] );
+            engine.readCheckpoint( cp );
+         }
+         for( int i=0; i<5; ++i ) engine.advance( 1.0e-3 );
+         std::ifstream ref( argv[4] );
+         std::string line;
+         std::getline( ref, line );
+         expect( !line.empty() && line == hexState( engine, s ),
+                 name + ": the restart with a sphere-plane pair in the outer band continues bit for bit" );
       }
    }
    else if( mode == "refuse" ) {
