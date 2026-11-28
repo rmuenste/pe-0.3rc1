@@ -366,6 +366,14 @@ int main( int argc, char** argv )
          pe::theWorld()->clear();
       }
    }
+   else if( ( mode == "planecp-write" || mode == "planecp-read" ) && argc > 4 &&
+            !pc::buildInfo().checkpointsSupported ) {
+      // a build without checkpoint support: the documented refusal, the restart is skipped
+      std::stringstream cp;
+      expectThrows<std::runtime_error>( [&]() { engine.writeCheckpoint( cp ); },
+                                        "a checkpoint in a build without checkpoint support", "" );
+      std::printf( "pe_coupling_lubrication_test %s: skipped (no checkpoint support)\n", mode.c_str() );
+   }
    else if( ( mode == "planecp-write" || mode == "planecp-read" ) && argc > 4 ) {
       // a restart with a sphere-plane pair in the outer band of the plane's detection box
       const std::string name( argv[2] );

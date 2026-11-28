@@ -349,8 +349,12 @@ viscosity is the one of `setFluidViscosity()`. `lubrication()` returns what is i
   when the box is computed, i.e. at its creation (usually before the spheres, radius 0) and at the
   end of every pe step. `advance()` therefore recomputes the boxes of all planes before stepping
   (`RigidBody::refreshBoundingBox()`, the box only), so the first step after a creation, a
-  `readCheckpoint()` or a native reload sees the same boxes as a step of an uninterrupted run; with
-  lubrication off the box is the creation box bit for bit. A restart with a sphere-plane pair in the
+  `readCheckpoint()` or a native reload pads the planes exactly as a step of an uninterrupted run
+  for the same registered sphere radii. The boxes themselves are identical when the plane's
+  geometry is reproduced as well (see the checkpoint caveat on planes: pe recomputes a tilted
+  plane's normal and offset at the end of its first step); the exchange's bottom plane, normal
+  (0, 0, 1) through the origin, satisfies that. With lubrication off the box is the creation box
+  bit for bit. A restart with a sphere-plane pair in the
   outer band of the plane's box continues bit for bit (`pe-coupling-lubrication-plane-legacy-*`,
   `-full-*`). Spheres pad by their own radius and cylinder walls get no lubrication padding, so no
   other body depends on the creation order.
