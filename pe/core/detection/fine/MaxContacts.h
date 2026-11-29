@@ -1867,12 +1867,13 @@ inline void MaxContacts::collideSphereSphere( SphereID s1, SphereID s2, CC& cont
    // Extended-range path: hard contacts plus pre-contact (lubrication / security-zone)
    // pairs, blended across the hysteresis bands.
    const real contactBlend = lubrication::getContactHysteresisDelta();
-   const real lubricationBlend = lubrication::getLubricationHysteresisDelta();
    // Effective outer cutoff for this pair: relative to the pair reference radius
    // aRef = 2*R1*R2/(R1+R2) in relative-cutoff mode, legacy absolute threshold otherwise.
    const real aRef = real(2) * s1->getRadius() * s2->getRadius()
                      / ( s1->getRadius() + s2->getRadius() );
    const real lubricationThresholdValue = lubrication::lubricationCutoff( aRef );
+   // the pair's blend half-width: f * h_cut with a blend fraction f > 0, else the absolute one
+   const real lubricationBlend = lubrication::lubricationBlendHalfWidth( lubricationThresholdValue );
 
    const real hardWeight = detail::computeHardWeight( dist, contactThreshold, contactBlend );
    const real lubWeight  = lubrication::isEnabled()
@@ -2215,9 +2216,10 @@ inline void MaxContacts::collideSpherePlane( SphereID s, PlaneID p, CC& contacts
 
    // Extended-range path: hard contacts plus pre-contact pairs.
    const real contactBlend = lubrication::getContactHysteresisDelta();
-   const real lubricationBlend = lubrication::getLubricationHysteresisDelta();
    // Effective outer cutoff for this pair: aRef = R_sphere for sphere-plane pairs.
    const real lubricationThresholdValue = lubrication::lubricationCutoff( s->getRadius() );
+   // the pair's blend half-width: f * h_cut with a blend fraction f > 0, else the absolute one
+   const real lubricationBlend = lubrication::lubricationBlendHalfWidth( lubricationThresholdValue );
 
    const real hardWeight = detail::computeHardWeight( dist, contactThreshold, contactBlend );
    const real lubWeight  = lubrication::isEnabled()

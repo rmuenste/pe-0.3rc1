@@ -1572,7 +1572,7 @@ void Engine::configureLubrication( const LubricationConfig& config )
    const double values[] = { config.cutoffFactor, config.absoluteCutoff, config.meshWidth,
                              config.meshClampFactor, config.epsCritical, config.minGap,
                              config.alphaImpulseCap, config.lubricationBlendHalfWidth,
-                             config.contactBlendHalfWidth };
+                             config.contactBlendHalfWidth, config.lubricationBlendFraction };
    for( double v : values )
       if( !finiteReal( v ) )
          throw std::invalid_argument( where( function ) + "a lubrication parameter is not finite "
@@ -1610,6 +1610,7 @@ void Engine::configureLubrication( const LubricationConfig& config )
    set.alphaImpulseCap  = real( config.alphaImpulseCap );
    set.contactHysteresisDelta     = real( config.contactBlendHalfWidth );
    set.lubricationHysteresisDelta = real( config.lubricationBlendHalfWidth );
+   set.lubricationBlendFraction   = real( config.lubricationBlendFraction );
    const std::string error( lubrication::checkParameters( set ) );
    if( !error.empty() )
       throw std::invalid_argument( where( function ) + error );
@@ -1648,6 +1649,7 @@ LubricationConfig Engine::lubrication() const
    config.alphaImpulseCap = double( set.alphaImpulseCap );
    config.lubricationBlendHalfWidth = double( set.lubricationHysteresisDelta );
    config.contactBlendHalfWidth     = double( set.contactHysteresisDelta );
+   config.lubricationBlendFraction  = double( set.lubricationBlendFraction );
    config.tangential       = set.tangential;
    config.twisting         = set.twisting;
    config.slipCorrection   = set.slipCorrection;

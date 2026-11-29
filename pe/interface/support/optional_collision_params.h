@@ -152,6 +152,7 @@ inline void applyOptionalLubricationParams(CollisionSystemT& cs, const Simulatio
   set.alphaImpulseCap = config.getAlphaImpulseCap();
   set.contactHysteresisDelta = config.getContactHysteresisDelta();
   set.lubricationHysteresisDelta = config.getLubricationHysteresisDelta();
+  set.lubricationBlendFraction = config.getLubricationBlendFraction();
   if (enabled) {
     const std::string error = lubrication::checkParameters(set);
     if (!error.empty())

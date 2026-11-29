@@ -1264,7 +1264,7 @@ if(NOT PE_USE_MPI)
            COMMAND pe_coupling_lubrication_test models ${coupling_lub_api})
   set_tests_properties(pe-coupling-lubrication-models PROPERTIES
     LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_REQUIRED coupling_lub)
-  foreach(model legacy full)
+  foreach(model legacy full legacy-frac full-frac)
     set(coupling_lub_pcp ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_lubrication_plane_${model}.cp)
     set(coupling_lub_pref ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_lubrication_plane_${model}_ref.txt)
     add_test(NAME pe-coupling-lubrication-plane-${model}-write
@@ -1276,6 +1276,9 @@ if(NOT PE_USE_MPI)
     set_tests_properties(pe-coupling-lubrication-plane-${model}-read PROPERTIES
       LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_REQUIRED coupling_lub_plane_${model})
   endforeach()
+  add_test(NAME pe-coupling-lubrication-blendrange COMMAND pe_coupling_lubrication_test blendrange)
+  set_tests_properties(pe-coupling-lubrication-blendrange PROPERTIES
+    LABELS "integration;serial;interface;coupling;lubrication")
   add_test(NAME pe-coupling-lubrication-refuse COMMAND pe_coupling_lubrication_test refuse)
   set_tests_properties(pe-coupling-lubrication-refuse PROPERTIES
     LABELS "unit;serial;interface;coupling;lubrication")

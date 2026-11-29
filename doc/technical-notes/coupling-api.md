@@ -323,9 +323,29 @@ the mesh width of the resolved flow. `LubricationConfig` carries the model (`off
 coupling; `kroupa2016`; `legacy`), the integration scheme, the cutoff factor (or 0 and the
 legacy absolute cutoff), the mesh width and the mesh clamp factor (outer cutoff
 min(cutoffFactor a_ref, meshClampFactor meshWidth)), the slip/saturation scale `epsCritical`,
-the gap floor, the impulse cap, the two blend half-widths and the tangential, twisting, slip,
-separation, wall and box-inflation switches; the defaults are pe's native defaults. The
-viscosity is the one of `setFluidViscosity()`. `lubrication()` returns what is installed.
+the gap floor, the impulse cap, the two blend half-widths, the blend fraction and the
+tangential, twisting, slip, separation, wall and box-inflation switches; the defaults are pe's
+native defaults. The viscosity is the one of `setFluidViscosity()`. `lubrication()` returns what
+is installed.
+
+- **The outer blend band.** The outer factor of the lubrication weight ramps from 1 to 0 across
+  [c - b, c + b] in surface-gap coordinates, c = contactThreshold + h_cut(pair). With
+  `lubricationBlendFraction` f = 0 (pe's default) b is the absolute `lubricationBlendHalfWidth`
+  (pe's 1e-3, one length for every pair), exactly as before. With f > 0 the pair's half-width is
+  b = f h_cut(pair) and the absolute value is ignored (`pe::lubrication::lubricationBlendHalfWidth()`;
+  JSON key `lubricationBlendFraction_` next to `lubricationHysteresisDelta_` for the native setup).
+  Use the fraction whenever the cutoff is not large against the absolute width (sub-millimetre
+  spheres in SI units, or a mesh clamp that makes h_cut small): an absolute b >= h_cut keeps the
+  weight below 1 everywhere and reaches below the contact threshold. Valid range 0 <= f <= 0.5:
+  the coarse detection finds a pair up to the end of its ramp, gap < contactThreshold + (1 + f)
+  h_cut, only if the two detection paddings (each body's own min(cutoffFactor R, clamp dx), a
+  plane's with the largest sphere radius) cover (1 + f) h_cut. For equal radii, without the mesh
+  clamp, with both bodies clamped and for sphere-plane pairs that holds for every f < 1; the
+  worst case is a very unequal pair whose larger sphere is clamped while the smaller is not (pad
+  sum cutoffFactor R1 + clamp dx with clamp dx = 2 cutoffFactor R1 against h_cut -> 2 cutoffFactor
+  R1), where it holds for f <= 1/2 only. `pe-coupling-lubrication-blendrange` checks f = 0.2 and
+  0.5 in all these configurations; with the bound lifted, f = 0.6 and 0.9 miss the pair in the
+  worst case. With the add-on off the stored fraction is 0.
 
 - **A setup call**: refused (`std::logic_error`) once the world holds a body, because pe pads a
   body's detection box by the lubrication band when it files it.

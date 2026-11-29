@@ -20,6 +20,11 @@
  *   - planecp-write/planecp-read <legacy|full> <cp> <ref>: a sphere above a plane created before
  *     it, the gap in the outer band of the plane's detection box; the first step sees the pair,
  *     a restart in a fresh process continues bit for bit.
+ *   - blendrange: the relative blend half-width f h_cut (f = 0.2 and the largest allowed 0.5): for
+ *     sphere pairs of equal and unequal radii and a sphere above a plane created before it, with and
+ *     without the mesh clamp, a pair just inside the end of the ramp (gap contactThreshold +
+ *     (1 + f) h_cut - delta) is found and lubricated, a pair just beyond it is unaffected bit for bit
+ *     against lubrication off; inside the band the relative weight differs from the absolute one.
  *   - refuse: the refusals (invalid values, a mesh clamp without a mesh width, a body exists),
  *     the store unchanged after each, the getter, buildInfo() and isSupported().
  *   - nostage: linked with a solver without the lubrication stage: isSupported() is false and
@@ -35,6 +40,7 @@
 #include <pe/interface/support/optional_collision_params.h>
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
@@ -63,6 +69,7 @@ static pc::LubricationConfig scenarioConfig()
    config.model = pc::LubricationModel::kroupaDeficit;
    config.meshWidth = 0.02;
    config.meshClampFactor = 1.0;
+   config.lubricationBlendFraction = 0.2;   // the api/native equivalence covers a fraction > 0
    return config;
 }
 //*************************************************************************************************
@@ -177,7 +184,8 @@ static bool same( const pc::LubricationConfig& x, const pc::LubricationConfig& y
           x.meshClampFactor == y.meshClampFactor && x.epsCritical == y.epsCritical &&
           x.minGap == y.minGap && x.alphaImpulseCap == y.alphaImpulseCap &&
           x.lubricationBlendHalfWidth == y.lubricationBlendHalfWidth &&
-          x.contactBlendHalfWidth == y.contactBlendHalfWidth && x.tangential == y.tangential &&
+          x.contactBlendHalfWidth == y.contactBlendHalfWidth &&
+          x.lubricationBlendFraction == y.lubricationBlendFraction && x.tangential == y.tangential &&
           x.twisting == y.twisting && x.slipCorrection == y.slipCorrection &&
           x.resistSeparation == y.resistSeparation && x.wallTerms == y.wallTerms &&
           x.aabbInflation == y.aabbInflation;
@@ -213,6 +221,14 @@ static void refuse( pc::Engine& engine )
    refused( c, "the legacy cutoff without a positive absolute cutoff", "absolute cutoff must be positive" );
    c = scenarioConfig(); c.meshWidth = 0.0;
    refused( c, "a mesh clamp without a mesh width", "needs a positive meshWidth" );
+   c = scenarioConfig(); c.lubricationBlendFraction = -0.1;
+   refused( c, "a negative blend fraction", "lubricationBlendFraction is negative" );
+   c = scenarioConfig(); c.lubricationBlendFraction = 0.6;
+   refused( c, "a blend fraction above 0.5", "blend fraction must be in [0, 0.5]" );
+   c = scenarioConfig(); c.lubricationBlendFraction = 1.0;
+   refused( c, "a blend fraction of 1", "blend fraction must be in [0, 0.5]" );
+   c = scenarioConfig(); c.lubricationBlendFraction = std::numeric_limits<double>::quiet_NaN();
+   refused( c, "a NaN blend fraction", "not finite" );
    c = scenarioConfig(); c.lubricationBlendHalfWidth = -1e-3;
    refused( c, "a negative blend half-width", "is negative" );
    c = scenarioConfig(); c.absoluteCutoff = std::numeric_limits<double>::infinity();
@@ -247,7 +263,8 @@ static void refuse( pc::Engine& engine )
    engine.configureLubrication( off );
    pc::LubricationConfig offRead( engine.lubrication() );
    expect( offRead.model == pc::LubricationModel::off && offRead.lubricationBlendHalfWidth == 0.0 &&
-           offRead.contactBlendHalfWidth == 0.0, "off: disabled, blend bands zero" );
+           offRead.contactBlendHalfWidth == 0.0 && offRead.lubricationBlendFraction == 0.0,
+           "off: disabled, blend bands and blend fraction zero" );
 
    // after the first body
    const pc::MaterialId mat( engine.createMaterial( "lubRefuse", 1000.0, 0.0, 0.1, 0.1 ) );
@@ -265,10 +282,11 @@ static void refuse( pc::Engine& engine )
  *        between the sphere's own padding (cutoffFactor a = 0.025) and the sum of both paddings,
  *        inside the cutoff plus the blend band (0.026). Returns the sphere's state line.
  */
-static pc::BodyId planeSetup( pc::Engine& engine, pc::LubricationModel model )
+static pc::BodyId planeSetup( pc::Engine& engine, pc::LubricationModel model, double fraction )
 {
    pc::LubricationConfig config;
    config.model = model;
+   config.lubricationBlendFraction = fraction;
    engine.configureLubrication( config );
    engine.setGravity( zero );
    engine.setFluidViscosity( 1.0 );
@@ -298,6 +316,101 @@ static std::string hexState( pc::Engine& engine, pc::BodyId id )
 //*************************************************************************************************
 
 
+//*************************************************************************************************
+/*!\brief One step of a pair at a prescribed surface gap, the second body approaching slowly;
+ *        returns the approaching body's velocity after the step (hexadecimal).
+ *
+ * \param kind "ss": sphere r1 at the origin, sphere r2 above it; "sp": a plane z = 0 created
+ *        before a sphere of radius r1.
+ */
+static std::string pairStep( pc::Engine& engine, const std::string& kind, double r1, double r2, double gap,
+                             bool lub, double fraction, double absBlend, double meshWidth )
+{
+   static int count( 0 );
+   std::string out;
+   {
+      pc::LubricationConfig config;
+      if( lub ) {
+         config.model = pc::LubricationModel::kroupa2016;
+         config.lubricationBlendFraction = fraction;
+         config.lubricationBlendHalfWidth = absBlend;
+         config.meshWidth = meshWidth;
+         config.meshClampFactor = ( meshWidth > 0.0 ) ? 1.0 : 0.0;
+      }
+      engine.configureLubrication( config );
+      engine.setGravity( zero );
+      engine.setFluidViscosity( 1.0 );
+      const pc::MaterialId mat( engine.createMaterial( "lubPair" + std::to_string( count++ ), 1000.0, 0.0,
+                                                       0.1, 0.1 ) );
+      pc::BodyId moving( 0 );
+      if( kind == "ss" ) {
+         const pc::BodyId fixed( engine.createSphere( zero, r1, mat ) );
+         engine.setKinematicState( fixed, pc::KinematicState{ zero, pc::Quatd{ { 1.0, 0.0, 0.0, 0.0 } },
+                                                              zero, zero } );
+         moving = engine.createSphere( pc::Vec3d{ { 0.0, 0.0, r1 + r2 + gap } }, r2, mat );
+      }
+      else {
+         engine.createPlane( pc::Vec3d{ { 0.0, 0.0, 1.0 } }, 0.0, mat );   // before the sphere
+         moving = engine.createSphere( pc::Vec3d{ { 0.0, 0.0, r1 + gap } }, r1, mat );
+      }
+      engine.setKinematicState( moving, pc::KinematicState{ engine.state( moving ).position,
+                                                            pc::Quatd{ { 1.0, 0.0, 0.0, 0.0 } },
+                                                            pc::Vec3d{ { 0.0, 0.0, -1.0e-6 } }, zero } );
+      engine.advance( 1.0e-3 );
+      std::ostringstream oss;
+      for( double x : engine.state( moving ).linearVelocity ) oss << ' ' << std::hexfloat << x;
+      out = oss.str();
+   }
+   pe::theWorld()->clear();
+   return out;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief The relative blend band: the coarse detection finds every pair up to the end of the ramp,
+ *        gap < contactThreshold + (1 + f) h_cut; beyond it a pair is unaffected bit for bit; inside
+ *        the band the weight differs from the absolute half-width.
+ */
+static void blendrange( pc::Engine& engine )
+{
+   const double ct( double( pe::contactThreshold ) ), cF( 0.5 );
+   struct Case { const char* name; const char* kind; double r1, r2, meshWidth; };
+   // h_cut = min( cF aRef, meshWidth ) (clamp factor 1); the worst case of the padding rules is
+   // the clamp acting on the larger sphere of a very unequal pair: meshWidth = 2 cF r1
+   const Case cases[] = {
+      { "equal spheres", "ss", 0.05, 0.05, 0.0 },
+      { "unequal spheres (1:10)", "ss", 0.01, 0.1, 0.0 },
+      { "equal spheres, mesh clamp", "ss", 0.05, 0.05, 0.01 },
+      { "unequal spheres (1:100), the clamp acting on the larger one (worst case)", "ss", 0.01, 1.0, 0.01 },
+      { "sphere-plane (plane created first)", "sp", 0.05, 0.0, 0.0 },
+      { "sphere-plane (plane created first), mesh clamp", "sp", 0.05, 0.0, 0.01 } };
+   for( const Case& c : cases ) {
+      const double aRef( c.kind[1] == 's' ? 2.0 * c.r1 * c.r2 / ( c.r1 + c.r2 ) : c.r1 );
+      const double h( c.meshWidth > 0.0 ? std::min( cF * aRef, c.meshWidth ) : cF * aRef );
+      for( const double f : { 0.2, 0.5 } ) {
+         const double end( ct + ( 1.0 + f ) * h ), delta( 1e-4 * f * h );
+         const std::string off( pairStep( engine, c.kind, c.r1, c.r2, end - delta, false, 0.0, 1e-3, c.meshWidth ) );
+         const std::string in( pairStep( engine, c.kind, c.r1, c.r2, end - delta, true, f, 1e-3, c.meshWidth ) );
+         const std::string offOut( pairStep( engine, c.kind, c.r1, c.r2, end + delta, false, 0.0, 1e-3, c.meshWidth ) );
+         const std::string out( pairStep( engine, c.kind, c.r1, c.r2, end + delta, true, f, 1e-3, c.meshWidth ) );
+         const std::string tag( std::string( c.name ) + ", f = " + std::to_string( f ) );
+         expect( !in.empty() && in != off, tag + ": a pair just inside the end of the ramp is found and lubricated" );
+         expect( !out.empty() && out == offOut, tag + ": a pair just beyond the end of the ramp is unaffected bit for bit" );
+      }
+   }
+   // inside the band the relative weight differs from the absolute half-width (equal spheres, f = 0.2:
+   // at the gap ct + 0.9 h_cut the relative weight is 3/4, the absolute one (1e-3 < 0.1 h_cut) is 1)
+   {
+      const double h( cF * 0.05 ), gap( ct + h - 0.5 * 0.2 * h );
+      const std::string rel( pairStep( engine, "ss", 0.05, 0.05, gap, true, 0.2, 1e-3, 0.0 ) );
+      const std::string abs( pairStep( engine, "ss", 0.05, 0.05, gap, true, 0.0, 1e-3, 0.0 ) );
+      expect( !rel.empty() && rel != abs, "inside the band the relative blend differs from the absolute one" );
+   }
+}
+//*************************************************************************************************
+
+
 int main( int argc, char** argv )
 {
    const std::string mode( argc > 1 ? argv[1] : "" );
@@ -322,6 +435,7 @@ int main( int argc, char** argv )
       config.setLubricationModel( "kroupaDeficit" );
       config.setLubricationCutoffFactor( 0.5 );
       config.setLubricationMeshClampFactor( 1.0 );
+      config.setLubricationBlendFraction( 0.2 );   // the JSON key lubricationBlendFraction_
       pe::applyOptionalLubricationParams( *pe::theCollisionSystem(), config );
       pe::lubrication::setMeshDx( 0.02 );
       expect( same( engine.lubrication(), scenarioConfig() ),
@@ -377,9 +491,11 @@ int main( int argc, char** argv )
    else if( ( mode == "planecp-write" || mode == "planecp-read" ) && argc > 4 ) {
       // a restart with a sphere-plane pair in the outer band of the plane's detection box
       const std::string name( argv[2] );
-      const pc::LubricationModel model( name == "legacy" ? pc::LubricationModel::legacy
-                                                         : pc::LubricationModel::kroupa2016 );
-      const pc::BodyId s( planeSetup( engine, model ) );
+      const pc::LubricationModel model( name.compare( 0, 6, "legacy" ) == 0 ? pc::LubricationModel::legacy
+                                                                          : pc::LubricationModel::kroupa2016 );
+      // "<model>-frac": the blend half-width 0.2 h_cut (the gap 0.0255 lies inside the ramp)
+      const double fraction( name.find( "-frac" ) != std::string::npos ? 0.2 : 0.0 );
+      const pc::BodyId s( planeSetup( engine, model, fraction ) );
       if( mode == "planecp-write" ) {
          engine.advance( 1.0e-3 );
          // the first step sees the pair: the lubrication impulse reduces the approach
@@ -408,6 +524,9 @@ int main( int argc, char** argv )
          expect( !line.empty() && line == hexState( engine, s ),
                  name + ": the restart with a sphere-plane pair in the outer band continues bit for bit" );
       }
+   }
+   else if( mode == "blendrange" ) {
+      blendrange( engine );
    }
    else if( mode == "refuse" ) {
       refuse( engine );

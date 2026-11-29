@@ -36,6 +36,9 @@ void setContactHysteresisDelta( real delta );
 // Getter/setter pair for lubrication hysteresis half-width
 real getLubricationHysteresisDelta();
 void setLubricationHysteresisDelta( real delta );
+real getLubricationBlendFraction();
+void setLubricationBlendFraction( real fraction );
+real lubricationBlendHalfWidth( real cutoff );
 
 // Getter/setter pair for lubrication threshold distance (legacy absolute outer cutoff)
 real getLubricationThreshold();
@@ -206,6 +209,7 @@ struct ParameterSet {
    real alphaImpulseCap    = real(1);
    real contactHysteresisDelta     = real(1e-9);
    real lubricationHysteresisDelta = real(1e-3);
+   real lubricationBlendFraction   = real(0);   //!< f: the pair's blend half-width f h_cut (0: absolute).
 };
 
 ParameterSet currentParameters();

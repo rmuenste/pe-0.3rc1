@@ -31,6 +31,7 @@ bool securityZoneFlag = false;   // Set by ShortRangeRepulsion, never from json
 namespace {
 real contactHystDelta  = real(0);
 real lubricationHystDelta = real(0);
+real lubricationBlendFrac = real(0);   // 0: the absolute half-width lubricationHystDelta
 real lubricationThresh = real(1E-2);  // Default matches Thresholds.h
 
 // Model switches/parameters. Production defaults: Kroupa-2016 model, semi-implicit
@@ -63,6 +64,41 @@ void setContactHysteresisDelta( real delta )
 {
    contactHystDelta = delta;
 }
+
+//*************************************************************************************************
+/*!\brief The relative half-width f of the lubrication blend band (0: the absolute half-width).
+ */
+real getLubricationBlendFraction()
+{
+   return lubricationBlendFrac;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Sets the relative half-width f of the lubrication blend band (0 <= f <= 0.5, see
+ *        checkParameters(); 0 selects the absolute half-width getLubricationHysteresisDelta()).
+ */
+void setLubricationBlendFraction( real fraction )
+{
+   lubricationBlendFrac = fraction;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief The half-width of the lubrication blend band of a pair with the outer cutoff \a cutoff:
+ *        f * cutoff with a positive blend fraction f, else the absolute half-width.
+ *
+ * With f = 0 the result is exactly getLubricationHysteresisDelta(), so pe's native behaviour is
+ * unchanged bit for bit.
+ */
+real lubricationBlendHalfWidth( real cutoff )
+{
+   return ( lubricationBlendFrac > real(0) ) ? lubricationBlendFrac * cutoff : lubricationHystDelta;
+}
+//*************************************************************************************************
+
 
 real getLubricationHysteresisDelta()
 {
@@ -202,6 +238,7 @@ ParameterSet currentParameters()
    set.alphaImpulseCap  = alphaImpulseCap;
    set.contactHysteresisDelta     = contactHystDelta;
    set.lubricationHysteresisDelta = lubricationHystDelta;
+   set.lubricationBlendFraction   = lubricationBlendFrac;
    return set;
 }
 //*************************************************************************************************
@@ -226,7 +263,8 @@ std::string checkParameters( const ParameterSet& set )
                         std::make_pair( "minGap", set.minGap ),
                         std::make_pair( "alphaImpulseCap", set.alphaImpulseCap ),
                         std::make_pair( "contactHysteresisDelta", set.contactHysteresisDelta ),
-                        std::make_pair( "lubricationHysteresisDelta", set.lubricationHysteresisDelta ) };
+                        std::make_pair( "lubricationHysteresisDelta", set.lubricationHysteresisDelta ),
+                        std::make_pair( "lubricationBlendFraction", set.lubricationBlendFraction ) };
    for( const auto& r : reals ) {
       if( !std::isfinite( r.second ) ) {
          oss << "the lubrication parameter " << r.first << " is not finite";
@@ -250,6 +288,11 @@ std::string checkParameters( const ParameterSet& set )
    else if( set.cutoffFactor == real(0) && !( set.absoluteCutoff > real(0) ) )
       oss << "with cutoffFactor = 0 (the legacy absolute cutoff) the absolute cutoff must be "
              "positive";
+   else if( !( set.lubricationBlendFraction <= real(0.5) ) )
+      // the coarse detection finds a pair up to the end of its ramp, gap < contactThreshold +
+      // (1 + f) h_cut, only for f <= 1/2 in every configuration of the padding rules (worst case:
+      // the mesh clamp acting on the larger sphere of a very unequal pair, see coupling-api.md)
+      oss << "the lubrication blend fraction must be in [0, 0.5], got " << set.lubricationBlendFraction;
    return oss.str();
 }
 //*************************************************************************************************
@@ -282,6 +325,7 @@ void applyParameters( const ParameterSet& set )
    setAlphaImpulseCap( set.alphaImpulseCap );
    setContactHysteresisDelta( set.enabled ? set.contactHysteresisDelta : real(0) );
    setLubricationHysteresisDelta( set.enabled ? set.lubricationHysteresisDelta : real(0) );
+   setLubricationBlendFraction( set.enabled ? set.lubricationBlendFraction : real(0) );
 }
 //*************************************************************************************************
 

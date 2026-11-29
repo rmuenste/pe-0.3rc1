@@ -257,7 +257,10 @@ struct LubricationConfig
    double epsCritical     = 0.1;    //!< h_c / a_ref: the slip length and saturation gap.
    double minGap          = 1e-8;   //!< The numerical gap floor, > 0.
    double alphaImpulseCap = 1.0;    //!< Impulse cap factor (explicitCapped only), > 0.
-   double lubricationBlendHalfWidth = 1e-3;  //!< Half-width of the lubrication blend band.
+   double lubricationBlendHalfWidth = 1e-3;  //!< Half-width of the lubrication blend band (an
+                                             //!< absolute length; used when the fraction is 0).
+   double lubricationBlendFraction  = 0.0;   //!< f > 0: the pair's blend half-width is f h_cut
+                                             //!< (relative; 0 <= f <= 0.5), 0: the absolute one.
    double contactBlendHalfWidth     = 1e-9;  //!< Half-width of the hard-contact blend band.
    bool tangential       = true;    //!< Sliding (tangential) resistance.
    bool twisting         = true;    //!< Twisting resistance.
