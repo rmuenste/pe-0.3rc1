@@ -1256,7 +1256,8 @@ if(NOT PE_USE_MPI)
     LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_SETUP coupling_lub)
   if(PE_USE_JSON)
     add_test(NAME pe-coupling-lubrication-native
-             COMMAND pe_coupling_lubrication_test native ${coupling_lub_api} ${coupling_lub_off})
+             COMMAND pe_coupling_lubrication_test native ${coupling_lub_api} ${coupling_lub_off}
+                     ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_lubrication_deck.json)
     set_tests_properties(pe-coupling-lubrication-native PROPERTIES
       LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_REQUIRED coupling_lub)
   endif()

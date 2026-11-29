@@ -333,19 +333,26 @@ is installed.
   `lubricationBlendFraction` f = 0 (pe's default) b is the absolute `lubricationBlendHalfWidth`
   (pe's 1e-3, one length for every pair), exactly as before. With f > 0 the pair's half-width is
   b = f h_cut(pair) and the absolute value is ignored (`pe::lubrication::lubricationBlendHalfWidth()`;
-  JSON key `lubricationBlendFraction_` next to `lubricationHysteresisDelta_` for the native setup).
+  JSON key `lubricationBlendFraction_` next to `lubricationHysteresisDelta_` for the native setup;
+  like every lubrication key, a deck that omits it keeps the value already in the
+  `SimulationConfig` singleton, so a second deck loaded in the same process that wants the
+  absolute width after a deck with a fraction must give `"lubricationBlendFraction_": 0`).
   Use the fraction whenever the cutoff is not large against the absolute width (sub-millimetre
   spheres in SI units, or a mesh clamp that makes h_cut small): an absolute b >= h_cut keeps the
   weight below 1 everywhere and reaches below the contact threshold. Valid range 0 <= f <= 0.5:
-  the coarse detection finds a pair up to the end of its ramp, gap < contactThreshold + (1 + f)
+  with `aabbInflation == true` (the default) the coarse detection finds a pair up to the end of
+  its ramp, gap < contactThreshold + (1 + f)
   h_cut, only if the two detection paddings (each body's own min(cutoffFactor R, clamp dx), a
   plane's with the largest sphere radius) cover (1 + f) h_cut. For equal radii, without the mesh
   clamp, with both bodies clamped and for sphere-plane pairs that holds for every f < 1; the
   worst case is a very unequal pair whose larger sphere is clamped while the smaller is not (pad
   sum cutoffFactor R1 + clamp dx with clamp dx = 2 cutoffFactor R1 against h_cut -> 2 cutoffFactor
   R1), where it holds for f <= 1/2 only. `pe-coupling-lubrication-blendrange` checks f = 0.2 and
-  0.5 in all these configurations; with the bound lifted, f = 0.6 and 0.9 miss the pair in the
-  worst case. With the add-on off the stored fraction is 0.
+  0.5 in all these configurations (and with pe's absolute cutoff, cutoffFactor 0, where each body
+  is padded by h_cut); with the bound lifted, f = 0.6 and 0.9 miss the pair in the worst case.
+  With the expert switch `aabbInflation = false` only the contact padding remains and a pair in the
+  lubrication band can be missed whatever the blend is; the coverage statement does not hold
+  there. With the add-on off the stored fraction is 0.
 
 - **A setup call**: refused (`std::logic_error`) once the world holds a body, because pe pads a
   body's detection box by the lubrication band when it files it.
@@ -890,7 +897,7 @@ All in `tests/interface/`, each scenario in its own process, label `coupling`
 | `pe-coupling-checkpoint-history-write`/`-history-restart` | characterisation: bodies created and destroyed after stepping began, grid inactive, restart only up to round-off |
 | `pe-coupling-plane-geometry` | characterisation: the stored normal of a tilted plane at rest changes in its first step |
 | `pe-coupling-checkpoint-errors` | error paths against a differing live state with a pending load (nothing may change), worlds out of scope (union, planes moving or rotating at 0.01 and at a sub-tolerance 1e-9), stream settings (hex, noskipws, pending width, fill, comma locale), build without checkpoint support |
-| `pe-coupling-lubrication-api`/`-off`/`-native` | lubrication through the API and through pe's native setup: the same trajectory bit for bit; slower approaches of a sphere pair and of a sphere to a plane than off |
+| `pe-coupling-lubrication-api`/`-off`/`-native` | lubrication through the API and through pe's native setup (a JSON deck with the blend fraction, read by `loadFromFile()`): the same trajectory bit for bit; slower approaches of a sphere pair and of a sphere to a plane than off |
 | `pe-coupling-lubrication-refuse`, `-nostage` | the refusals (invalid values, clamp without mesh width, after the first body; nothing changes), the getter; a solver without the stage refuses an enabled model |
 | `pe-coupling-lubrication-plane-legacy-write`/`-read`, `-full-*` | a sphere above a plane created before it, the gap in the outer band of the plane's box: the first step sees the pair, a restart in a fresh process continues bit for bit (legacy and kroupa2016) |
 | `pe-coupling-lubrication-models` | `full` and `legacy` read back through `lubrication()` and give trajectories different from `deficit`'s |

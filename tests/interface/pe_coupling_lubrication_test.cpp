@@ -4,15 +4,17 @@
  *  \brief Lubrication through the typed coupling API (Engine::configureLubrication())
  *
  *  Scenario (one process): spheres A and B (radius 0.05, density 1000) at z = 1 with a gap
- *  of 0.001, approaching each other at 0.01 each; sphere C 0.0005 above the plane z = 0 at
- *  y = 1, approaching it at 0.01. No gravity, viscosity 1, 30 steps of 1e-3. The deficit model
- *  with a mesh width of 0.02 and a mesh clamp factor of 1 (outer cutoff min(0.5 a, 0.02)).
+ *  of 0.001, approaching each other at 0.01 each; sphere C 0.0175 above the plane z = 0 at
+ *  y = 1, approaching it at 0.01 (inside the outer ramp [0.016, 0.024] + contactThreshold of the
+ *  blend fraction 0.2). No gravity, viscosity 1, 30 steps of 1e-3. The deficit model with a mesh
+ *  width of 0.02 and a mesh clamp factor of 1 (outer cutoff min(0.5 a, 0.02) = 0.02).
  *
  *  Modes:
  *   - api <file>: configured through the API; writes the states of every step (hexadecimal).
  *   - off <file>: configured off through the API; writes the states.
- *   - native <api file> <off file>: configured natively (SimulationConfig and
- *     applyOptionalLubricationParams(), the mesh width through setMeshDx()); the states must
+ *   - native <api file> <off file> <deck>: configured natively (a JSON deck written to <deck> and
+ *     read by SimulationConfig::loadFromFile(), applyOptionalLubricationParams(), the mesh width
+ *     through setMeshDx()); read back through lubrication() as the API configuration; the states must
  *     equal those of the api run bit for bit, and with lubrication both pairs must approach
  *     more slowly than in the off run.
  *   - models <api file>: full and legacy read back through lubrication() and give trajectories
@@ -24,7 +26,10 @@
  *     sphere pairs of equal and unequal radii and a sphere above a plane created before it, with and
  *     without the mesh clamp, a pair just inside the end of the ramp (gap contactThreshold +
  *     (1 + f) h_cut - delta) is found and lubricated, a pair just beyond it is unaffected bit for bit
- *     against lubrication off; inside the band the relative weight differs from the absolute one.
+ *     against lubrication off; at the lower edge (gap contactThreshold + (1 - f) h_cut -+ delta) the
+ *     result equals bit for bit, just below it, that of a sharp band at full weight (fraction 0,
+ *     absolute half-width 0) and differs from it just above; one configuration with pe's absolute
+ *     cutoff (cutoffFactor 0); inside the band the relative weight differs from the absolute one.
  *   - refuse: the refusals (invalid values, a mesh clamp without a mesh width, a body exists),
  *     the store unchanged after each, the getter, buildInfo() and isSupported().
  *   - nostage: linked with a solver without the lubrication stage: isSupported() is false and
@@ -86,7 +91,8 @@ static std::vector<std::string> run( pc::Engine& engine, const std::string& mate
    engine.createPlane( pc::Vec3d{ { 0.0, 0.0, 1.0 } }, 0.0, mat, 100 );
    const pc::BodyId a( engine.createSphere( pc::Vec3d{ { -0.0505, 0.0, 1.0 } }, 0.05, mat, 1 ) );
    const pc::BodyId b( engine.createSphere( pc::Vec3d{ { 0.0505, 0.0, 1.0 } }, 0.05, mat, 2 ) );
-   const pc::BodyId c( engine.createSphere( pc::Vec3d{ { 0.0, 1.0, 0.0505 } }, 0.05, mat, 3 ) );
+   // C in the outer ramp of the fraction 0.2: gap 0.0175 against [0.016, 0.024] (+ contactThreshold)
+   const pc::BodyId c( engine.createSphere( pc::Vec3d{ { 0.0, 1.0, 0.0675 } }, 0.05, mat, 3 ) );
    const pc::Quatd unit{ { 1.0, 0.0, 0.0, 0.0 } };
    engine.setKinematicState( a, pc::KinematicState{ engine.state( a ).position, unit,
                                                     pc::Vec3d{ { 0.01, 0.0, 0.0 } }, zero } );
@@ -325,7 +331,8 @@ static std::string hexState( pc::Engine& engine, pc::BodyId id )
  *        before a sphere of radius r1.
  */
 static std::string pairStep( pc::Engine& engine, const std::string& kind, double r1, double r2, double gap,
-                             bool lub, double fraction, double absBlend, double meshWidth )
+                             bool lub, double fraction, double absBlend, double meshWidth,
+                             double cutoffFactor = 0.5, double absoluteCutoff = 1e-2 )
 {
    static int count( 0 );
    std::string out;
@@ -337,6 +344,8 @@ static std::string pairStep( pc::Engine& engine, const std::string& kind, double
          config.lubricationBlendHalfWidth = absBlend;
          config.meshWidth = meshWidth;
          config.meshClampFactor = ( meshWidth > 0.0 ) ? 1.0 : 0.0;
+         config.cutoffFactor = cutoffFactor;
+         config.absoluteCutoff = absoluteCutoff;
       }
       engine.configureLubrication( config );
       engine.setGravity( zero );
@@ -375,35 +384,53 @@ static std::string pairStep( pc::Engine& engine, const std::string& kind, double
  */
 static void blendrange( pc::Engine& engine )
 {
-   const double ct( double( pe::contactThreshold ) ), cF( 0.5 );
-   struct Case { const char* name; const char* kind; double r1, r2, meshWidth; };
-   // h_cut = min( cF aRef, meshWidth ) (clamp factor 1); the worst case of the padding rules is
-   // the clamp acting on the larger sphere of a very unequal pair: meshWidth = 2 cF r1
+   const double ct( double( pe::contactThreshold ) ), absCut( 1e-2 );
+   struct Case { const char* name; const char* kind; double r1, r2, meshWidth, cF; };
+   // h_cut = min( cF aRef, meshWidth ) (clamp factor 1), or the absolute cutoff 1e-2 with cF = 0;
+   // the worst case of the padding rules is the clamp acting on the larger sphere of a very unequal
+   // pair: meshWidth = 2 cF r1
    const Case cases[] = {
-      { "equal spheres", "ss", 0.05, 0.05, 0.0 },
-      { "unequal spheres (1:10)", "ss", 0.01, 0.1, 0.0 },
-      { "equal spheres, mesh clamp", "ss", 0.05, 0.05, 0.01 },
-      { "unequal spheres (1:100), the clamp acting on the larger one (worst case)", "ss", 0.01, 1.0, 0.01 },
-      { "sphere-plane (plane created first)", "sp", 0.05, 0.0, 0.0 },
-      { "sphere-plane (plane created first), mesh clamp", "sp", 0.05, 0.0, 0.01 } };
+      { "equal spheres", "ss", 0.05, 0.05, 0.0, 0.5 },
+      { "unequal spheres (1:10)", "ss", 0.01, 0.1, 0.0, 0.5 },
+      { "equal spheres, mesh clamp", "ss", 0.05, 0.05, 0.01, 0.5 },
+      { "unequal spheres (1:100), the clamp acting on the larger one (worst case)", "ss", 0.01, 1.0, 0.01, 0.5 },
+      { "sphere-plane (plane created first)", "sp", 0.05, 0.0, 0.0, 0.5 },
+      { "sphere-plane (plane created first), mesh clamp", "sp", 0.05, 0.0, 0.01, 0.5 },
+      { "unequal spheres (1:10), pe's absolute cutoff (cutoffFactor 0)", "ss", 0.01, 0.1, 0.0, 0.0 } };
    for( const Case& c : cases ) {
       const double aRef( c.kind[1] == 's' ? 2.0 * c.r1 * c.r2 / ( c.r1 + c.r2 ) : c.r1 );
-      const double h( c.meshWidth > 0.0 ? std::min( cF * aRef, c.meshWidth ) : cF * aRef );
+      const double h( c.cF <= 0.0 ? absCut : c.meshWidth > 0.0 ? std::min( c.cF * aRef, c.meshWidth ) : c.cF * aRef );
+      const auto step = [&]( double gap, bool lub, double f, double absBlend ) {
+         return pairStep( engine, c.kind, c.r1, c.r2, gap, lub, f, absBlend, c.meshWidth, c.cF, absCut );
+      };
       for( const double f : { 0.2, 0.5 } ) {
-         const double end( ct + ( 1.0 + f ) * h ), delta( 1e-4 * f * h );
-         const std::string off( pairStep( engine, c.kind, c.r1, c.r2, end - delta, false, 0.0, 1e-3, c.meshWidth ) );
-         const std::string in( pairStep( engine, c.kind, c.r1, c.r2, end - delta, true, f, 1e-3, c.meshWidth ) );
-         const std::string offOut( pairStep( engine, c.kind, c.r1, c.r2, end + delta, false, 0.0, 1e-3, c.meshWidth ) );
-         const std::string out( pairStep( engine, c.kind, c.r1, c.r2, end + delta, true, f, 1e-3, c.meshWidth ) );
          const std::string tag( std::string( c.name ) + ", f = " + std::to_string( f ) );
+         // the upper edge: the end of the ramp, contactThreshold + (1 + f) h_cut
+         const double end( ct + ( 1.0 + f ) * h ), delta( 1e-4 * f * h );
+         const std::string off( step( end - delta, false, 0.0, 1e-3 ) );
+         const std::string in( step( end - delta, true, f, 1e-3 ) );
+         const std::string offOut( step( end + delta, false, 0.0, 1e-3 ) );
+         const std::string out( step( end + delta, true, f, 1e-3 ) );
          expect( !in.empty() && in != off, tag + ": a pair just inside the end of the ramp is found and lubricated" );
          expect( !out.empty() && out == offOut, tag + ": a pair just beyond the end of the ramp is unaffected bit for bit" );
+         // the lower edge: the start of the ramp, contactThreshold + (1 - f) h_cut; the reference is a
+         // sharp band (fraction 0, absolute half-width 0) at full weight up to contactThreshold + h_cut
+         const double start( ct + ( 1.0 - f ) * h );
+         const std::string below( step( start - delta, true, f, 1e-3 ) );
+         const std::string sharpBelow( step( start - delta, true, 0.0, 0.0 ) );
+         const std::string above( step( start + delta, true, f, 1e-3 ) );
+         const std::string sharpAbove( step( start + delta, true, 0.0, 0.0 ) );
+         const std::string offBelow( step( start - delta, false, 0.0, 1e-3 ) );
+         expect( !below.empty() && below == sharpBelow && below != offBelow,
+                 tag + ": just below the start of the ramp the full weight, bit for bit as a sharp band" );
+         expect( !above.empty() && above != sharpAbove,
+                 tag + ": just above the start of the ramp the weight is below 1" );
       }
    }
    // inside the band the relative weight differs from the absolute half-width (equal spheres, f = 0.2:
    // at the gap ct + 0.9 h_cut the relative weight is 3/4, the absolute one (1e-3 < 0.1 h_cut) is 1)
    {
-      const double h( cF * 0.05 ), gap( ct + h - 0.5 * 0.2 * h );
+      const double h( 0.5 * 0.05 ), gap( ct + h - 0.5 * 0.2 * h );
       const std::string rel( pairStep( engine, "ss", 0.05, 0.05, gap, true, 0.2, 1e-3, 0.0 ) );
       const std::string abs( pairStep( engine, "ss", 0.05, 0.05, gap, true, 0.0, 1e-3, 0.0 ) );
       expect( !rel.empty() && rel != abs, "inside the band the relative blend differs from the absolute one" );
@@ -430,15 +457,25 @@ int main( int argc, char** argv )
       for( const std::string& l : lines ) out << l << '\n';
    }
 #if PE_COUPLING_TEST_NATIVE
-   else if( mode == "native" && argc > 3 ) {
+   else if( mode == "native" && argc > 4 ) {
+      // a real deck, read by loadFromFile() (the native setup of a pe application)
+      {
+         std::ofstream deck( argv[4] );
+         deck << "{\n"
+                 "  \"lubricationEnabled_\": true,\n"
+                 "  \"lubricationModel_\": \"kroupaDeficit\",\n"
+                 "  \"lubricationCutoffFactor_\": 0.5,\n"
+                 "  \"lubricationMeshClampFactor_\": 1.0,\n"
+                 "  \"lubricationBlendFraction_\": 0.2\n"
+                 "}\n";
+      }
+      pe::SimulationConfig::loadFromFile( argv[4] );
       pe::SimulationConfig& config( pe::SimulationConfig::getInstance() );
-      config.setLubricationEnabled( true );
-      config.setLubricationModel( "kroupaDeficit" );
-      config.setLubricationCutoffFactor( 0.5 );
-      config.setLubricationMeshClampFactor( 1.0 );
-      config.setLubricationBlendFraction( 0.2 );   // the JSON key lubricationBlendFraction_
+      expect( config.getLubricationBlendFraction() == 0.2, "the deck's lubricationBlendFraction_ is read" );
       pe::applyOptionalLubricationParams( *pe::theCollisionSystem(), config );
       pe::lubrication::setMeshDx( 0.02 );
+      expect( engine.lubrication().lubricationBlendFraction == 0.2,
+              "the deck's fraction reads back through lubrication()" );
       expect( same( engine.lubrication(), scenarioConfig() ),
               "the native configuration reads back as the API configuration" );
       const std::vector<std::string> api( readLines( argv[2] ) ), off( readLines( argv[3] ) );
@@ -542,7 +579,7 @@ int main( int argc, char** argv )
       expect( engine.lubrication().model == pc::LubricationModel::off, "off is accepted without the stage" );
    }
    else {
-      std::fprintf( stderr, "usage: %s api <file> | off <file> | native <api> <off> | models <api> | refuse | nostage\n",
+      std::fprintf( stderr, "usage: %s api <file> | off <file> | native <api> <off> <deck> | models <api> | refuse | nostage\n",
                     argv[0] );
       return 2;
    }
