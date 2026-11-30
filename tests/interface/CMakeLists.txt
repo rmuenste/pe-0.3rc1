@@ -1327,7 +1327,7 @@ if(NOT PE_USE_MPI)
   if(PE_USE_JSON)
     target_compile_definitions(pe_coupling_wall_load_test PRIVATE PE_COUPLING_TEST_NATIVE=1)
   endif()
-  foreach(mode weight angmom lubplane cylformula cyltangential cylband)
+  foreach(mode weight angmom lubplane cylformula cyltangential cylband cylfirst)
     add_test(NAME pe-coupling-wall-load-${mode} COMMAND pe_coupling_wall_load_test ${mode})
     set_tests_properties(pe-coupling-wall-load-${mode} PROPERTIES
       LABELS "integration;serial;interface;coupling;lubrication")

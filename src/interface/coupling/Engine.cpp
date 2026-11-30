@@ -2960,7 +2960,6 @@ void Engine::advance( double dt, unsigned int substeps )
       load.available = true;
       impl_->wallLoads_.emplace( BodyId( r.first ), load );
    }
-   wallloads::clear();
    impl_->wallLoadTime_ = dt;
    impl_->wallLoadsAvailable_ = true;
 }

@@ -130,6 +130,18 @@ static void weight( const char* solver )
       }
       std::printf( "pe_coupling_wall_load_test %s: substeps %u, settled wall force vs weight: relative "
                    "deviation %.3e\n", solver, substeps, worst );
+      if( pc::buildInfo().checkpointsSupported ) {
+         // a checkpoint read back: the load refers to the step before it, not available until advance()
+         std::stringstream cp;
+         engine.writeCheckpoint( cp );
+         expect( engine.wallLoad( plane ).available, "before readCheckpoint(): available" );
+         engine.readCheckpoint( cp );
+         const pc::WallLoad after( engine.wallLoad( plane ) );
+         expect( !after.available && after.force[2] == 0.0, "after readCheckpoint(): not available until advance()" );
+         engine.advance( 2.0e-3, substeps );
+         expect( engine.wallLoad( plane ).available && rel( engine.wallLoad( plane ).force[2], -w ) < 1e-9,
+                 "after readCheckpoint() and advance(): the weight again" );
+      }
       expect( worst < 1e-9, std::string( solver ) + ", substeps " + std::to_string( substeps ) +
               ": the settled sphere's wall force equals its weight" );
       pe::theWorld()->clear();
@@ -526,6 +538,32 @@ static std::string bandStep( bool concave, double gap, bool lub, double fraction
    return out;
 }
 
+//! A fresh process: the bob is created before any sphere exists (its box without the band), the sphere just inside
+//! the end of the ramp of f = 0.5: the box recomputed by advance() finds the pair in the first step.
+static void cylfirst()
+{
+   const double a( 0.05 ), R( 0.5 ), h( 0.5 * a ), f( 0.5 );
+   std::unique_ptr<pc::Engine> handle( new pc::Engine() );
+   pc::Engine& engine( *handle );
+   engine.setFluidViscosity( 1.0 );
+   pc::LubricationConfig config;
+   config.model = pc::LubricationModel::kroupa2016;
+   config.cylinderWallTerms = true;
+   config.lubricationBlendFraction = f;
+   engine.configureLubrication( config );
+   engine.setGravity( zero );
+   const pc::MaterialId mat( engine.createMaterial( "wlFirst", 1000.0, 0.0, 0.1, 0.1 ) );
+   const pc::BodyId bob( engine.createCylinderWall( zero, zAxis, R, 2.0, mat ) );
+   const double gap( pe::contactThreshold + ( 1.0 + f ) * h - 1e-4 * f * h );
+   const pc::BodyId sphere( engine.createSphere( pc::Vec3d{ { R + a + gap, 0.0, 0.0 } }, a, mat ) );
+   engine.setKinematicState( sphere, pc::KinematicState{ engine.state( sphere ).position, unit,
+                                                         pc::Vec3d{ { -1.0e-6, 0.0, 0.0 } }, zero } );
+   engine.advance( 1.0e-3 );
+   expect( engine.wallLoad( bob ).lubricationForce[0] != 0.0, "the bob created before the first sphere: the pair "
+           "just inside the end of the ramp is found in the first step" );
+   pe::theWorld()->clear();
+}
+
 static void cylband()
 {
    const double ct( pe::contactThreshold ), a( 0.05 ), h( 0.5 * a );
@@ -640,6 +678,9 @@ int main( int argc, char** argv )
    }
    else if( mode == "cylband" ) {
       cylband();
+   }
+   else if( mode == "cylfirst" ) {
+      cylfirst();
    }
    else if( ( mode == "cpwrite" || mode == "cpread" ) && argc > 3 &&
             !( pc::buildInfo().mobileInfinite && pc::buildInfo().checkpointsSupported ) ) {

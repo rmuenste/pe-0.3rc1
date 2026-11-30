@@ -331,8 +331,8 @@ void applyParameters( const ParameterSet& set )
    setContactHysteresisDelta( set.enabled ? set.contactHysteresisDelta : real(0) );
    setLubricationHysteresisDelta( set.enabled ? set.lubricationHysteresisDelta : real(0) );
    setLubricationBlendFraction( set.enabled ? set.lubricationBlendFraction : real(0) );
-   // the cylinder pairs change the detection boxes of cylinder walls: off with the add-on off
-   setCylinderWallTerms( set.enabled && set.cylinderWallTerms );
+   // the switch acts only with the add-on enabled (detection, boxes and stage test isEnabled() first)
+   setCylinderWallTerms( set.cylinderWallTerms );
 }
 //*************************************************************************************************
 

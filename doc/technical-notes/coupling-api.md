@@ -416,7 +416,7 @@ is installed.
   `advance()` recomputes the boxes of the fixed cylinders before stepping (only with the
   switch), so the coarse detection finds every pair up to the end of its blend band for every
   allowed fraction (the two paddings sum to at least 2 h_cut >= (1 + f) h_cut); an inner
-  cylinder's box is its full extent anyway. With the add-on off the switch is installed off.
+  cylinder's box is its full extent anyway. The switch acts only with the add-on enabled.
   Tests: `pe-coupling-wall-load-cylformula`, `-cyltangential`, `-cylband`, `-cpwrite`/`-cpread`,
   `-native` (below).
 - One scalar mesh width for the whole world: exact only for a uniform mesh.
@@ -447,7 +447,8 @@ normal * offset. Forces act on the wall.
   `acknowledgeWorldReload()`) until the next `advance()`: the checkpoint does not store the
   value that refers to the step before it (its format is unchanged); the series of a restarted
   run equals the uninterrupted one bit for bit from the first resumed `advance()` on
-  (`pe-coupling-wall-load-cpwrite`/`-cpread`). A wall without contacts in the step has zero
+  (`pe-coupling-wall-load-cpwrite`/`-cpread`; `-weight` reads a checkpoint back into the running
+  Engine: not available, then the weight again after `advance()`). A wall without contacts in the step has zero
   load.
 - One process only (`std::runtime_error` on several, as the cylinder walls).
 - Tests: a settled sphere's wall force equals its weight to the last bit (one and four substeps;
