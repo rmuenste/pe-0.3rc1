@@ -384,7 +384,8 @@ static std::string pairStep( pc::Engine& engine, const std::string& kind, double
  */
 static void blendrange( pc::Engine& engine )
 {
-   const double ct( double( pe::contactThreshold ) ), absCut( 1e-2 );
+   const double ct = double( pe::contactThreshold );   // not ct( double( x ) ): a function declaration
+   const double absCut( 1e-2 );
    struct Case { const char* name; const char* kind; double r1, r2, meshWidth, cF; };
    // h_cut = min( cF aRef, meshWidth ) (clamp factor 1), or the absolute cutoff 1e-2 with cF = 0;
    // the worst case of the padding rules is the clamp acting on the larger sphere of a very unequal
