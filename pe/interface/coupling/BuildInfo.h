@@ -96,6 +96,9 @@ struct BuildInfo
                                        //!< no sleep mode and realDigits <= 53 (on one process).
    bool        lubricationStage;       //!< The solver runs pe's lubrication stage
                                        //!< (isSupported( Setting::lubrication )).
+   bool        wallLoads;              //!< The solver records the impulses walls receive
+                                       //!< (Engine::wallLoad(); HardContactAndFluid and
+                                       //!< HardContactSemiImplicitTimesteppingSolvers).
 };
 //*************************************************************************************************
 

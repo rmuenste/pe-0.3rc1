@@ -57,6 +57,7 @@
 #include <pe/core/GlobalSection.h>
 #include <pe/core/lubrication/LubricationModel.h>
 #include <pe/core/lubrication/Params.h>
+#include <pe/core/response/WallAttributes.h>
 #include <pe/core/response/WallLoads.h>
 #include <pe/interface/coupling/Engine.h>
 #include <pe/system/SleepMode.h>
@@ -2128,6 +2129,48 @@ bool Engine::isWall( BodyId id ) const
 
 
 //*************************************************************************************************
+/*!\brief Marks a wall as a symmetry wall (or ordinary again).
+ *
+ * \param wall A wall (isWall()): a plane, a cylinder wall or an inner cylinder wall.
+ * \param symmetry True: a symmetry wall; false: an ordinary wall.
+ * \return void
+ * \exception std::invalid_argument No such local body, or the body is not a wall.
+ * \exception std::logic_error Inside an exclusive section.
+ *
+ * A symmetry wall stands for a symmetry plane of the surrounding fluid problem (a sphere there meets
+ * its mirror image, which has no tangential or twisting resistance against it): (i) pe's lubrication
+ * add-on creates no pair with it, whatever the model; (ii) its hard contacts are frictionless
+ * whatever the materials' friction coefficients (the solvers with a lubrication stage; with other
+ * solvers only (i) holds). Its hard contacts and its wall load stay. The attribute is not part of a
+ * checkpoint: a restart that recreates the walls sets it again (as setWallRotation()); a native
+ * reload (acknowledgeWorldReload()) drops it. Walls without it behave bit for bit as before.
+ */
+void Engine::setSymmetryWall( BodyId wall, bool symmetry )
+{
+   requireNoExclusiveSection( "setSymmetryWall" );
+   ConstBodyID body( impl_->findLocal( "setSymmetryWall", wall ) );
+   if( !isWallBody( body ) )
+      throw std::invalid_argument( where( "setSymmetryWall" ) + "body " + std::to_string( wall ) +
+                                   " is not a wall" );
+   wallattr::setSymmetry( id_t( wall ), symmetry );
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Returns whether a wall is a symmetry wall (setSymmetryWall()).
+ *
+ * \exception std::invalid_argument No such local body.
+ */
+bool Engine::isSymmetryWall( BodyId wall ) const
+{
+   impl_->findLocal( "isSymmetryWall", wall );
+   return wallattr::isSymmetry( id_t( wall ) );
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
 /*!\brief Returns the load the bodies exerted on a wall during the last advance() (WallLoad).
  *
  * \param wall A wall (isWall()): a plane, a cylinder wall or an inner cylinder wall.
@@ -2137,7 +2180,8 @@ bool Engine::isWall( BodyId id ) const
  *         the next advance() (a checkpoint does not store it: the series of a restarted run
  *         equals that of the uninterrupted run from the first resumed advance() on).
  * \exception std::invalid_argument No such local body, or the body is not a wall.
- * \exception std::runtime_error On more than one process (not implemented yet).
+ * \exception std::runtime_error On more than one process (not implemented yet), or with a
+ *            constraint solver that does not record the impulses (BuildInfo::wallLoads).
  *
  * pe records, per pe step, the final impulse of every hard contact with a fixed body and every
  * lubrication impulse with a fixed body (pe/core/response/WallLoads.h); advance() sums them over
@@ -2146,6 +2190,10 @@ bool Engine::isWall( BodyId id ) const
 WallLoad Engine::wallLoad( BodyId wall ) const
 {
    requireSingleProcess( "wallLoad", "the wall load" );
+   if( !detail::RecordsWallLoads<detail::ActiveCollisionSystem>::value )
+      throwNotImplemented( "wallLoad", "the wall load with the configured constraint solver (only "
+                           "HardContactAndFluid and HardContactSemiImplicitTimesteppingSolvers record "
+                           "the impulses walls receive)" );
    ConstBodyID body( impl_->findLocal( "wallLoad", wall ) );
    if( !isWallBody( body ) )
       throw std::invalid_argument( where( "wallLoad" ) + "body " + std::to_string( wall ) +
@@ -2572,6 +2620,7 @@ void Engine::addLoad( BodyId id, const Vec3d& force, const Vec3d& torque )
 void Engine::acknowledgeWorldReload()
 {
    cylinderWalls().clear();
+   wallattr::clear();
    auto& storage( theCollisionSystem()->getBodyStorage() );
    for( auto it=storage.begin(); it!=storage.end(); ++it )
       it->setPrevFluidForce( false, Vec3(), Vec3() );
@@ -2864,13 +2913,8 @@ void Engine::advance( double dt, unsigned int substeps )
    for( auto it=cs.getBodyStorage().begin(); it!=cs.getBodyStorage().end(); ++it )
       if( it->getType() == planeType )
          it->refreshBoundingBox();
-   // With the sphere-cylinder lubrication a cylinder wall pads its box in the same way
-   // (CylinderBase::calcBoundingBox()); without it the box is not touched (so that no coarse
-   // detection, and no contact order, differs from pe's native code).
-   if( lubrication::isEnabled() && lubrication::getCylinderWallTerms() )
-      for( auto it=cs.getBodyStorage().begin(); it!=cs.getBodyStorage().end(); ++it )
-         if( it->getType() == cylinderType && it->isFixed() )
-            it->refreshBoundingBox();
+   // (With the sphere-cylinder lubrication the solvers recompute the boxes of the fixed cylinders
+   // before every contact search themselves, also in a native world step.)
    // the wall loads of this advance(): the impulses of its pe steps (see wallLoad())
    impl_->wallLoadsAvailable_ = false;
    impl_->wallLoads_.clear();

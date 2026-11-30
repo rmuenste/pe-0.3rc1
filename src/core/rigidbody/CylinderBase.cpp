@@ -159,7 +159,7 @@ void CylinderBase::calcBoundingBox()
    // that the coarse detection finds every pair up to the end of its blend band (the sphere's own
    // padding alone does not cover a blend fraction f > 0). Without the switch the box is the one
    // of pe's native code, bit for bit.
-   const real lubPadding( ( lubrication::isEnabled() && lubrication::getCylinderWallTerms() )
+   const real lubPadding( ( lubrication::isEnabled() && lubrication::getCylinderWallTerms() && isFixed() )
                           ? lubrication::aabbPadding( lubrication::getMaxSphereRadius() ) : real(0) );
    real xlength( real(0.5)*fabs(R_[0])*length_ + ( fabs(R_[1]) + fabs(R_[2]) )*radius_ + contactThreshold );
    real ylength( real(0.5)*fabs(R_[3])*length_ + ( fabs(R_[4]) + fabs(R_[5]) )*radius_ + contactThreshold );

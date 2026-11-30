@@ -332,6 +332,19 @@ struct HasLubricationStage< CS, std::void_t<decltype( CS::hasLubricationStage )>
 
 
 //*************************************************************************************************
+/*!\brief Whether a collision system type records the impulses fixed bodies receive (the explicit
+ *        opt-in static constexpr bool recordsWallLoads; Engine::wallLoad() refuses without it).
+ */
+template< typename CS, typename = void >
+struct RecordsWallLoads : std::false_type {};
+
+template< typename CS >
+struct RecordsWallLoads< CS, std::void_t<decltype( CS::recordsWallLoads )> >
+   : std::integral_constant<bool, CS::recordsWallLoads> {};
+//*************************************************************************************************
+
+
+//*************************************************************************************************
 /*!\brief Returns whether a collision system type supports a world setting.
  *
  * \param setting The setting.

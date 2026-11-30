@@ -234,6 +234,7 @@ inline StageDiagnostics applyLubricationStage( const Contacts& contacts,
       real aRef  = real(0);
       bool wall  = false;
       real curvature = real(1);   // factor of the leading normal term (sphere-cylinder pairs)
+      bool cylinderPair = false;  // sphere-cylinder wall pair: the wall's surface velocity translates
       if( b1->getType() == sphereType && b2->getType() == sphereType ) {
          SphereID s1 = static_body_cast<Sphere>( b1 );
          SphereID s2 = static_body_cast<Sphere>( b2 );
@@ -268,6 +269,7 @@ inline StageDiagnostics applyLubricationStage( const Contacts& contacts,
          aRef  = R_eff;
          wall  = true;
          curvature = cylinderCurvatureFactor( R_eff, R, concave );
+         cylinderPair = true;
       }
       else {
          // For now only sphere-sphere and sphere-plane
@@ -346,6 +348,17 @@ inline StageDiagnostics applyLubricationStage( const Contacts& contacts,
       kin.hCut = lubricationCutoff( aRef );   // activation gap (mesh clamp included);
                                               // consumed by modelKroupaDeficit only
       kin.curvature = curvature;
+      if( cylinderPair ) {
+         // The wall's material velocity at the contact point, v2 + w2 x r2 (a rotating bob: the
+         // surface velocity Omega R e_theta), is the wall's TRANSLATION past the sphere: it enters the
+         // relative sliding velocity v_s, and the wall contributes nothing to the rotational sliding
+         // v_cs (to leading order in a / R a wall patch moving past a sphere is the sphere translating
+         // past a wall at rest). The normal velocity is unchanged; the twist n . (w1 - w2) keeps the
+         // wall's angular velocity. The impulses are applied with the true lever arm r2 below.
+         // Other pairs are not touched (their arithmetic stays bit for bit).
+         kin.v2 = v2_pre + w2_pre % r2;
+         kin.r2 = Vec3();
+      }
 
       const PairWrench wr = computeWrench( kin, lubCfg );
 

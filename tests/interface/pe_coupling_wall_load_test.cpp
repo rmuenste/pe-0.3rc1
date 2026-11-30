@@ -105,6 +105,7 @@ static void weight( const char* solver )
       const pc::MaterialId mat( engine.createMaterial( uniqueName( "wlWeight" ), 1000.0, 0.0, 0.5, 0.5 ) );
       const pc::BodyId plane( engine.createPlane( zAxis, 0.0, mat ) );
       const pc::BodyId sphere( engine.createSphere( pc::Vec3d{ { 0.3, 0.2, 0.0505 } }, 0.05, mat ) );
+      expect( pc::buildInfo().wallLoads, "BuildInfo::wallLoads is true for this solver" );
       const pc::WallLoad before( engine.wallLoad( plane ) );
       expect( !before.available && before.force[2] == 0.0 && before.time == 0.0,
               "before the first advance(): no wall load, zero" );
@@ -427,11 +428,19 @@ static void cylformula()
    }
    // the model functions directly: g = 1 leaves the coefficient unchanged, the legacy wrench carries the factor
    {
-      bool same( true );
-      for( const double e : { 1e-4, 1e-2, 0.3 } )
-         for( const bool w : { true, false } )
-            same = same && pe::lubrication::detail::coeffNormal( e, w, 1.0 ) == pe::lubrication::detail::coeffNormal( e, w );
-      expect( same, "coeffNormal with the factor 1: bit for bit the plain coefficient" );
+      // independent references (long double, the printed coefficients of Kroupa et al. 2016)
+      double worstRef( 0.0 );
+      for( const double e : { 1e-4, 1e-2, 0.3 } ) {
+         const long double L( std::log( (long double)e ) );
+         const long double cw( 1.0L / e - L / 5.0L - e * L / 21.0L );
+         const long double cp( 0.25L / e - 9.0L / 40.0L * L - 3.0L / 112.0L * e * L );
+         worstRef = std::max( worstRef, double( std::fabs( pe::lubrication::detail::coeffNormal( e, true, 1.0 ) - cw ) / cw ) );
+         worstRef = std::max( worstRef, double( std::fabs( pe::lubrication::detail::coeffNormal( e, false, 1.0 ) - cp ) / cp ) );
+         worstRef = std::max( worstRef, double( std::fabs( pe::lubrication::detail::coeffNormal( e, true, 0.9 ) -
+                                                           ( 0.9L / e - L / 5.0L - e * L / 21.0L ) ) / cw ) );
+      }
+      std::printf( "pe_coupling_wall_load_test cylformula: coeffNormal against independent references: %.2e\n", worstRef );
+      expect( worstRef < 1e-14, "coeffNormal (factor 1 and 0.9) matches the printed wall and pair coefficients" );
       pe::lubrication::ModelConfig cfg = pe::lubrication::currentModelConfig();
       cfg.enabled = true;
       cfg.model = pe::lubrication::modelLegacy;
@@ -538,6 +547,312 @@ static std::string bandStep( bool concave, double gap, bool lub, double fraction
    return out;
 }
 
+//*************************************************************************************************
+/*!\brief One step of a sphere next to a rotating cylinder wall or a plane; returns the tangential
+ *        force (along +y) and the torque about the sphere's centre (z) from m dv / dt and I dw / dt.
+ *
+ * \param kind "bob" (cylinder wall, radius R, rotating with U / R; the sphere outside on +x), "outer"
+ *        (inner cylinder wall rotating with U / R; the sphere inside on +x), "plane" (plane x = 0 at
+ *        rest; the sphere moves with -U along y).
+ */
+struct Slide { double force, torque, mass; };
+
+static Slide slideStep( const std::string& kind, double R, double U, double v1, pc::LubricationModel model,
+                        pc::LubricationScheme scheme, double density = 1.0e5 )
+{
+   const double a( 0.5 ), gap( 0.02 ), dt( 1.0e-3 );
+   std::unique_ptr<pc::Engine> handle( new pc::Engine() );
+   pc::Engine& engine( *handle );
+   engine.setFluidViscosity( 0.2 );
+   pc::LubricationConfig config;
+   config.model = model;
+   config.scheme = scheme;
+   config.slipCorrection = false;
+   config.epsCritical = 1.0e-6;
+   config.cylinderWallTerms = true;
+   engine.configureLubrication( config );
+   engine.setGravity( zero );
+   const pc::MaterialId mat( engine.createMaterial( uniqueName( "wlSlide" ), density, 0.0, 0.0, 0.0 ) );
+   pc::BodyId sphere( 0 );
+   double vy( v1 );
+   if( kind == "plane" ) {
+      engine.createPlane( pc::Vec3d{ { 1.0, 0.0, 0.0 } }, 0.0, mat );
+      sphere = engine.createSphere( pc::Vec3d{ { a + gap, 0.0, 0.0 } }, a, mat );
+      vy = -U + v1;
+   }
+   else {
+      const bool outer( kind == "outer" );
+      const pc::BodyId wall( outer ? engine.createInnerCylinderWall( zero, zAxis, R, 20.0, mat )
+                                   : engine.createCylinderWall( zero, zAxis, R, 20.0, mat ) );
+      engine.setWallRotation( wall, U / R );
+      sphere = engine.createSphere( pc::Vec3d{ { outer ? R - a - gap : R + a + gap, 0.0, 0.0 } }, a, mat );
+   }
+   engine.setKinematicState( sphere, pc::KinematicState{ engine.state( sphere ).position, unit,
+                                                         pc::Vec3d{ { 0.0, vy, 0.0 } }, zero } );
+   const pc::BodyState s0( engine.state( sphere ) );
+   engine.advance( dt );
+   const pc::BodyState s1( engine.state( sphere ) );
+   Slide r;
+   r.mass = s0.mass;
+   r.force = s0.mass * ( s1.linearVelocity[1] - s0.linearVelocity[1] ) / dt;
+   r.torque = 0.4 * s0.mass * a * a * ( s1.angularVelocity[2] - s0.angularVelocity[2] ) / dt;
+   pe::theWorld()->clear();
+   return r;
+}
+
+//! The sliding resistance of a rotating wall: its surface velocity is a translation past the sphere.
+static void cylsliding()
+{
+   if( !pc::buildInfo().mobileInfinite ) {
+      std::printf( "pe_coupling_wall_load_test cylsliding: skipped (no MOBILE_INFINITE)\n" );
+      return;
+   }
+   const double a( 0.5 ), U( 0.1 ), mu( 0.2 ), eps( 0.02 / a ), L( -std::log( eps ) );
+   for( const pc::LubricationModel model : { pc::LubricationModel::kroupa2016, pc::LubricationModel::kroupaDeficit } )
+   for( const pc::LubricationScheme scheme : { pc::LubricationScheme::semiImplicit, pc::LubricationScheme::explicitCapped } ) {
+      const std::string tag( std::string( model == pc::LubricationModel::kroupa2016 ? "full" : "deficit" ) + ", " +
+                             ( scheme == pc::LubricationScheme::semiImplicit ? "semi-implicit" : "explicit-capped" ) );
+      const Slide plane( slideStep( "plane", 0.0, U, 0.0, model, scheme ) );
+      const Slide big( slideStep( "bob", 1000.0 * a, U, 0.0, model, scheme ) );
+      const Slide bob( slideStep( "bob", 10.0 * a, U, 0.0, model, scheme ) );
+      const Slide outer( slideStep( "outer", 20.0 * a, U, 0.0, model, scheme ) );
+      const Slide co( slideStep( "bob", 10.0 * a, U, U, model, scheme ) );   // the sphere moving with the surface
+      std::printf( "pe_coupling_wall_load_test cylsliding: %s: force on the sphere: plane %.6e, bob R/a 1000 %.6e, "
+                   "bob R/a 10 %.6e, outer R/a 20 %.6e, co-moving %.3e; torque: plane %.6e, bob R/a 1000 %.6e, R/a 10 "
+                   "%.6e, outer %.6e, co-moving %.3e\n", tag.c_str(), plane.force, big.force, bob.force, outer.force,
+                   co.force, plane.torque, big.torque, bob.torque, outer.torque, co.torque );
+      expect( plane.force > 0.0 && rel( big.force, plane.force ) <= 2e-3 && rel( big.torque, plane.torque ) <= 2e-3,
+              tag + ": a bob of R/a = 1000 drags as a plane past which the sphere moves (force and torque, within 2 a/R)" );
+      // (the outer wall touches the sphere on its other side: the torque about the sphere's centre is mirrored)
+      expect( rel( bob.force, plane.force ) <= 0.2 && rel( outer.force, plane.force ) <= 0.1 &&
+              rel( bob.torque, plane.torque ) <= 0.2 && rel( -outer.torque, plane.torque ) <= 0.1,
+              tag + ": the bob (R/a = 10) and the rotating outer wall (R/a = 20) within 2 a/R of the plane" );
+      expect( std::fabs( co.force ) <= 0.1 * plane.force && std::fabs( co.torque ) <= 0.1 * std::fabs( plane.torque ),
+              tag + ": a sphere moving with the wall's surface: no sliding force or torque (to O(a/R))" );
+      if( model == pc::LubricationModel::kroupa2016 ) {
+         // 6 pi mu a U (8/15 L + 64/375 eps L), L = -ln eps (the wall's v_s coefficient)
+         const double f( 6.0 * pe::M_PI * mu * a * U * ( 8.0 / 15.0 * L + 64.0 / 375.0 * eps * L ) );
+         std::printf( "   formula 6 pi mu a U (8/15 L + 64/375 eps L) = %.6e (plane %+.2e, bob R/a 1000 %+.2e)\n", f,
+                      plane.force / f - 1.0, big.force / f - 1.0 );
+         expect( rel( plane.force, f ) < 1e-3 && rel( big.force, f ) < 3e-3, tag + ": the sliding force has the wall's "
+                 "translation coefficient" );
+      }
+   }
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Symmetry walls: no lubrication pair, frictionless hard contacts; ordinary walls unchanged.
+ */
+static std::string symmetryWorld( bool lub, pc::LubricationModel model, bool sym, std::vector<pc::Vec3d>* planeLoad )
+{
+   std::string out;
+   {
+      std::unique_ptr<pc::Engine> handle( new pc::Engine() );
+      pc::Engine& engine( *handle );
+      engine.setFluidViscosity( 0.2 );
+      pc::LubricationConfig config;
+      if( lub ) {
+         config.model = model;
+         config.cylinderWallTerms = true;
+      }
+      engine.configureLubrication( config );
+      engine.setGravity( zero );
+      const pc::MaterialId mat( engine.createMaterial( uniqueName( "wlSym" ), 1000.0, 0.0, 0.5, 0.5 ) );
+      // the symmetry plane z = 0 with a sphere sliding, spinning and approaching inside its band; an ordinary
+      // plane y = -5 and a rotating bob with a sphere inside each band
+      const pc::BodyId sp( engine.createPlane( zAxis, 0.0, mat, 1 ) );
+      const pc::BodyId op( engine.createPlane( pc::Vec3d{ { 0.0, 1.0, 0.0 } }, -5.0, mat, 2 ) );
+      const pc::BodyId bob( engine.createCylinderWall( pc::Vec3d{ { 20.0, 0.0, 0.0 } }, zAxis, 5.0, 40.0, mat, 3 ) );
+      if( sym )
+         engine.setSymmetryWall( sp );
+      if( pc::buildInfo().mobileInfinite )
+         engine.setWallRotation( bob, 0.1 );
+      const pc::BodyId s1( engine.createSphere( pc::Vec3d{ { 0.0, 0.0, 0.5 + 0.05 } }, 0.5, mat, 4 ) );
+      const pc::BodyId s2( engine.createSphere( pc::Vec3d{ { -10.0, -5.0 + 0.5 + 0.05, 3.0 } }, 0.5, mat, 5 ) );
+      const pc::BodyId s3( engine.createSphere( pc::Vec3d{ { 20.0 + 5.55, 0.0, 3.0 } }, 0.5, mat, 6 ) );
+      engine.setKinematicState( s1, pc::KinematicState{ engine.state( s1 ).position, unit,
+                                                        pc::Vec3d{ { 0.3, 0.1, -0.05 } }, pc::Vec3d{ { 0.2, 0.5, 0.7 } } } );
+      engine.setKinematicState( s2, pc::KinematicState{ engine.state( s2 ).position, unit,
+                                                        pc::Vec3d{ { 0.3, -0.05, 0.0 } }, pc::Vec3d{ { 0.0, 0.5, 0.7 } } } );
+      engine.advance( 1.0e-3 );
+      out = hex( engine.state( s1 ).linearVelocity ) + hex( engine.state( s1 ).angularVelocity ) + " |" +
+            hex( engine.state( s2 ).linearVelocity ) + hex( engine.state( s2 ).angularVelocity ) + " |" +
+            hex( engine.state( s3 ).linearVelocity ) + hex( engine.state( s3 ).angularVelocity );
+      if( planeLoad != nullptr ) {
+         planeLoad->push_back( engine.wallLoad( sp ).force );
+         planeLoad->push_back( engine.wallLoad( op ).force );
+      }
+      expect( engine.isSymmetryWall( sp ) == sym && !engine.isSymmetryWall( op ), "isSymmetryWall() reads back" );
+      expectThrows<std::invalid_argument>( [&]() { engine.setSymmetryWall( s1 ); }, "setSymmetryWall() of a sphere",
+                                           "not a wall" );
+   }
+   pe::theWorld()->clear();
+   return out;
+}
+
+static std::vector<std::string> split3( const std::string& s )
+{
+   std::vector<std::string> v;
+   std::size_t a( 0 );
+   for( int k=0; k<3; ++k ) {
+      const std::size_t b( s.find( '|', a ) );
+      v.push_back( s.substr( a, b == std::string::npos ? std::string::npos : b - a ) );
+      a = ( b == std::string::npos ) ? s.size() : b + 1;
+   }
+   return v;
+}
+
+//! A sphere pressed by gravity against a plane, sliding with 0.3: returns u_x after 20 steps and the plane's load.
+static double slideOnPlane( bool sym, pc::Vec3d& load )
+{
+   double ux( 0.0 );
+   {
+      std::unique_ptr<pc::Engine> handle( new pc::Engine() );
+      pc::Engine& engine( *handle );
+      engine.setGravity( pc::Vec3d{ { 0.0, 0.0, -9.81 } } );
+      const pc::MaterialId mat( engine.createMaterial( uniqueName( "wlSymF" ), 1000.0, 0.0, 0.5, 0.5 ) );
+      const pc::BodyId plane( engine.createPlane( zAxis, 0.0, mat ) );
+      if( sym )
+         engine.setSymmetryWall( plane );
+      const pc::BodyId s( engine.createSphere( pc::Vec3d{ { 0.0, 0.0, 0.05 } }, 0.05, mat ) );
+      engine.setKinematicState( s, pc::KinematicState{ engine.state( s ).position, unit,
+                                                       pc::Vec3d{ { 0.3, 0.0, 0.0 } }, zero } );
+      load = pc::Vec3d{ { 0.0, 0.0, 0.0 } };
+      for( int i=0; i<20; ++i ) {
+         engine.advance( 1.0e-3 );
+         // the largest tangential wall load of the steps (a rolling sphere has none) and the normal load
+         const pc::Vec3d f( engine.wallLoad( plane ).force );
+         if( std::fabs( f[0] ) > std::fabs( load[0] ) ) load[0] = f[0];
+         if( std::fabs( f[1] ) > std::fabs( load[1] ) ) load[1] = f[1];
+         load[2] = f[2];
+      }
+      ux = engine.state( s ).linearVelocity[0];
+   }
+   pe::theWorld()->clear();
+   return ux;
+}
+
+static void symmetry()
+{
+   for( const pc::LubricationModel model : { pc::LubricationModel::kroupa2016, pc::LubricationModel::kroupaDeficit } ) {
+      const std::string tag( model == pc::LubricationModel::kroupa2016 ? "full" : "deficit" );
+      std::vector<pc::Vec3d> loads;
+      const std::vector<std::string> on( split3( symmetryWorld( true, model, true, &loads ) ) );
+      const std::vector<std::string> off( split3( symmetryWorld( false, model, true, nullptr ) ) );
+      const std::vector<std::string> ordinary( split3( symmetryWorld( true, model, false, nullptr ) ) );
+      expect( on[0] == off[0], tag + ": a sphere sliding, spinning and approaching inside the band of a symmetry plane: "
+              "bit for bit as lubrication off" );
+      expect( on[1] != off[1] && on[2] != off[2], tag + ": an ordinary plane and a cylinder wall in the same world still "
+              "lubricate" );
+      expect( ordinary[0] != off[0], tag + ": the same plane without the attribute lubricates" );
+      expect( loads.size() == 2 && loads[0][0] == 0.0 && loads[0][1] == 0.0 && loads[0][2] == 0.0 && loads[1][1] != 0.0,
+              tag + ": the symmetry plane has no lubrication load, the ordinary plane has" );
+   }
+   pc::Vec3d ls, lo;
+   const double us( slideOnPlane( true, ls ) ), uo( slideOnPlane( false, lo ) );
+   std::printf( "pe_coupling_wall_load_test symmetry: friction 0.5, sliding with 0.3 for 20 steps: u_x %.17g on the "
+                "symmetry plane (load %g %g %g), %.6g on an ordinary plane (load %g %g %g)\n", us, ls[0], ls[1], ls[2], uo,
+                lo[0], lo[1], lo[2] );
+   expect( us == 0.3 && ls[0] == 0.0 && ls[1] == 0.0 && ls[2] < 0.0, "a symmetry plane: frictionless contact, the "
+           "tangential velocity kept, a normal wall load only" );
+   expect( uo < 0.3 && lo[0] != 0.0, "an ordinary plane with friction 0.5 brakes the sliding sphere" );
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief The first native world step (no Engine::advance()) with the wall created before the sphere: a
+ *        cylinder pair just inside the end of its blend band (f = 0.5) is found; for a plane the same is
+ *        reported (pe's accepted behaviour: its box is computed when it is created).
+ */
+static void nativeFirst( const std::string& kind, double gap, bool lub, std::string& out, double& weightEnd )
+{
+   const double a( 0.5 );
+   {
+      std::unique_ptr<pc::Engine> handle( new pc::Engine() );
+      pc::Engine& engine( *handle );
+      engine.setFluidViscosity( 0.2 );
+      pc::LubricationConfig config;
+      if( lub ) {
+         config.model = pc::LubricationModel::kroupa2016;
+         config.cylinderWallTerms = true;
+         config.lubricationBlendFraction = 0.5;
+      }
+      engine.configureLubrication( config );
+      engine.setGravity( zero );
+      const pc::MaterialId mat( engine.createMaterial( uniqueName( "wlNat" ), 1000.0, 0.0, 0.1, 0.1 ) );
+      pc::BodyId sphere( 0 );
+      if( kind == "bob" ) {
+         engine.createCylinderWall( zero, zAxis, 5.0, 20.0, mat );
+         sphere = engine.createSphere( pc::Vec3d{ { 5.0 + a + gap, 0.0, 0.0 } }, a, mat );
+      }
+      else {
+         engine.createPlane( pc::Vec3d{ { 1.0, 0.0, 0.0 } }, 0.0, mat );
+         sphere = engine.createSphere( pc::Vec3d{ { a + gap, 0.0, 0.0 } }, a, mat );
+      }
+      engine.setKinematicState( sphere, pc::KinematicState{ engine.state( sphere ).position, unit,
+                                                            pc::Vec3d{ { -1.0e-6, 0.0, 0.0 } }, zero } );
+      pe::theWorld()->simulationStep( 1.0e-3 );   // a native world step: no Engine::advance()
+      out = hex( engine.state( sphere ).linearVelocity );
+   }
+   pe::theWorld()->clear();
+   weightEnd = 0.0;
+}
+
+static void nativefirst()
+{
+   const double ct( pe::contactThreshold ), h( 0.25 ), f( 0.5 ), end( ct + ( 1.0 + f ) * h ), delta( 1e-4 * f * h );
+   double w( 0.0 );
+   std::string inL, inO, outL, outO;
+   nativeFirst( "bob", end - delta, true, inL, w );
+   nativeFirst( "bob", end - delta, false, inO, w );
+   nativeFirst( "bob", end + delta, true, outL, w );
+   nativeFirst( "bob", end + delta, false, outO, w );
+   expect( inL != inO, "native first step, bob created first: the pair just inside the end of the ramp (f = 0.5) is "
+           "lubricated" );
+   expect( outL == outO, "native first step, bob created first: just beyond the end of the ramp bit for bit as off" );
+   std::string pin, pinO;
+   nativeFirst( "plane", end - delta, true, pin, w );
+   nativeFirst( "plane", end - delta, false, pinO, w );
+   std::printf( "pe_coupling_wall_load_test nativefirst: a plane created before the first sphere, the pair just inside "
+                "the end of the ramp of f = 0.5 in the first native world step: %s\n",
+                pin != pinO ? "found" : "missed (the plane's box is computed when the plane is created; documented)" );
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief A movable cylinder (not a wall): no sphere-cylinder lubrication pair.
+ */
+static std::string movableStep( bool cyl )
+{
+   std::string out;
+   {
+      std::unique_ptr<pc::Engine> handle( new pc::Engine() );
+      pc::Engine& engine( *handle );
+      engine.setFluidViscosity( 0.2 );
+      pc::LubricationConfig config;
+      config.model = pc::LubricationModel::kroupa2016;
+      config.cylinderWallTerms = cyl;
+      engine.configureLubrication( config );
+      engine.setGravity( zero );
+      const pc::MaterialId mat( engine.createMaterial( uniqueName( "wlMov" ), 1000.0, 0.0, 0.1, 0.1 ) );
+      // a native, movable cylinder along x (radius 2, length 4) and a sphere at a gap of 0.02 from its lateral surface
+      pe::createCylinder( 900, pe::Vec3( 0, 0, 0 ), 2.0, 4.0, pe::MaterialID( mat ) );
+      const pc::BodyId s( engine.createSphere( pc::Vec3d{ { 0.0, 2.0 + 0.5 + 0.02, 0.0 } }, 0.5, mat ) );
+      engine.setKinematicState( s, pc::KinematicState{ engine.state( s ).position, unit,
+                                                       pc::Vec3d{ { 0.0, -1.0e-3, 0.0 } }, zero } );
+      engine.advance( 1.0e-3 );
+      out = hex( engine.state( s ).linearVelocity );
+   }
+   pe::theWorld()->clear();
+   return out;
+}
+//*************************************************************************************************
+
+
 //! A fresh process: the bob is created before any sphere exists (its box without the band), the sphere just inside
 //! the end of the ramp of f = 0.5: the box recomputed by advance() finds the pair in the first step.
 static void cylfirst()
@@ -600,6 +915,7 @@ static pc::BodyId cpSetup( pc::Engine& engine, pc::BodyId& plane, pc::BodyId& bo
    engine.setGravity( pc::Vec3d{ { 0.0, 0.0, -9.81 } } );
    const pc::MaterialId mat( engine.createMaterial( "wlCp", 1000.0, 0.0, 0.5, 0.5 ) );
    plane = engine.createPlane( zAxis, 0.0, mat, 1 );
+   engine.setSymmetryWall( plane );   // not part of the checkpoint: set again by the restart
    bob = engine.createCylinderWall( pc::Vec3d{ { 0.0, 0.0, 0.5 } }, zAxis, 0.5, 1.0, mat, 2 );
    const pc::BodyId sphere( engine.createSphere( pc::Vec3d{ { 0.56, 0.0, 0.06 } }, 0.05, mat, 3 ) );
    engine.setWallRotation( bob, 3.0 );
@@ -681,6 +997,30 @@ int main( int argc, char** argv )
    }
    else if( mode == "cylfirst" ) {
       cylfirst();
+   }
+   else if( mode == "cylsliding" ) {
+      cylsliding();
+   }
+   else if( mode == "symmetry" ) {
+      symmetry();
+   }
+   else if( mode == "nativefirst" ) {
+      nativefirst();
+   }
+   else if( mode == "movable" ) {
+      expect( movableStep( true ) == movableStep( false ), "a movable cylinder forms no sphere-cylinder pair (bit for "
+              "bit as without the cylinder terms)" );
+   }
+   else if( mode == "refuse" ) {
+      // a build whose constraint solver does not record the impulses walls receive
+      pc::Engine engine;
+      const pc::MaterialId mat( engine.createMaterial( "wlRefuse", 1000.0, 0.0, 0.1, 0.1 ) );
+      const pc::BodyId plane( engine.createPlane( zAxis, 0.0, mat ) );
+      engine.createSphere( pc::Vec3d{ { 0.0, 0.0, 0.05 } }, 0.05, mat );
+      engine.advance( 1.0e-3 );
+      expect( pc::buildInfo().wallLoads == false, "BuildInfo::wallLoads is false for this solver" );
+      expectThrows<std::runtime_error>( [&]() { engine.wallLoad( plane ); }, "wallLoad() with a solver that records "
+                                        "nothing", "HardContactAndFluid" );
    }
    else if( ( mode == "cpwrite" || mode == "cpread" ) && argc > 3 &&
             !( pc::buildInfo().mobileInfinite && pc::buildInfo().checkpointsSupported ) ) {

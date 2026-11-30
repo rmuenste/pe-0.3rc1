@@ -49,6 +49,7 @@
 #include <pe/core/io/BodySimpleAsciiWriter.h>
 #include <pe/core/joint/JointStorage.h>
 #include <pe/core/lubrication/LubricationStage.h>
+#include <pe/core/response/WallAttributes.h>
 #include <pe/core/response/WallLoads.h>
 #include <pe/core/lubrication/Params.h>
 #include <pe/core/Marshalling.h>
@@ -181,6 +182,8 @@ public:
 
    //! Opt-in marker: this pipeline invokes the shared lubrication stage.
    static constexpr bool hasLubricationStage = true;
+   //! The solver reports the impulses fixed bodies receive (pe/core/response/WallLoads.h).
+   static constexpr bool recordsWallLoads = true;
 
    //! Body-force semantics, read by the coupling API (pe/interface/coupling/BuildInfo.h): the
    //! velocity prediction adds World gravity to every awake movable body; there is no buoyancy.
@@ -1887,6 +1890,16 @@ void CollisionSystem< C<CD,FD,BG,response::HardContactSemiImplicitTimesteppingSo
       log << "Detecting contacts...\n";
    }
 
+   // With pe's sphere-cylinder lubrication a fixed cylinder pads its box by the band of the largest
+   // registered sphere (CylinderBase::calcBoundingBox()); its box is recomputed before every contact
+   // search, so that a cylinder created before the spheres is padded in the first step as well
+   // (without the switch nothing is touched)
+   if( lubrication::isEnabled() && lubrication::getCylinderWallTerms() ) {
+      for( typename BS::Iterator b=bodystorage_.begin(); b!=bodystorage_.end(); ++b )
+         if( b->getType() == cylinderType && b->isFixed() )
+            b->calcBoundingBox();
+   }
+
    detector_.findContacts( contacts_ );
 
    pe_PROFILING_SECTION {
@@ -2216,7 +2229,10 @@ void CollisionSystem< C<CD,FD,BG,response::HardContactSemiImplicitTimesteppingSo
             }
          }
 
-         mu_[j]       = c->getFriction();
+         // a symmetry wall's hard contacts are frictionless (pe/core/response/WallAttributes.h)
+         mu_[j]       = ( wallattr::anySymmetry() && ( wallattr::isSymmetry( c->getBody1()->getSystemID() ) ||
+                                                       wallattr::isSymmetry( c->getBody2()->getSystemID() ) ) )
+                        ? real(0) : c->getFriction();
 
          Mat3 diag    = -( r1_[j] % b1->getInvInertia() % r1_[j] + r2_[j] % b2->getInvInertia() % r2_[j] );
          diag[0]     += b1->getInvMass() + b2->getInvMass();
