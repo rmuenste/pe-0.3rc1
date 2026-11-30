@@ -826,7 +826,7 @@ static void nativefirst()
 //*************************************************************************************************
 /*!\brief A movable cylinder (not a wall): no sphere-cylinder lubrication pair.
  */
-static std::string movableStep( bool cyl )
+static std::string movableStep( bool cyl, double* boxY = nullptr )
 {
    std::string out;
    {
@@ -840,12 +840,15 @@ static std::string movableStep( bool cyl )
       engine.setGravity( zero );
       const pc::MaterialId mat( engine.createMaterial( uniqueName( "wlMov" ), 1000.0, 0.0, 0.1, 0.1 ) );
       // a native, movable cylinder along x (radius 2, length 4) and a sphere at a gap of 0.02 from its lateral surface
-      pe::createCylinder( 900, pe::Vec3( 0, 0, 0 ), 2.0, 4.0, pe::MaterialID( mat ) );
+      const pe::CylinderID c( pe::createCylinder( 900, pe::Vec3( 0, 0, 0 ), 2.0, 4.0, pe::MaterialID( mat ) ) );
+      const pc::BodyId cid( c->getSystemID() );
       const pc::BodyId s( engine.createSphere( pc::Vec3d{ { 0.0, 2.0 + 0.5 + 0.02, 0.0 } }, 0.5, mat ) );
       engine.setKinematicState( s, pc::KinematicState{ engine.state( s ).position, unit,
                                                        pc::Vec3d{ { 0.0, -1.0e-3, 0.0 } }, zero } );
       engine.advance( 1.0e-3 );
       out = hex( engine.state( s ).linearVelocity );
+      if( boxY != nullptr )
+         *boxY = engine.state( cid ).aabbMax[1];   // the box after the step (recomputed by the integration)
    }
    pe::theWorld()->clear();
    return out;
@@ -1008,8 +1011,10 @@ int main( int argc, char** argv )
       nativefirst();
    }
    else if( mode == "movable" ) {
-      expect( movableStep( true ) == movableStep( false ), "a movable cylinder forms no sphere-cylinder pair (bit for "
-              "bit as without the cylinder terms)" );
+      double box( 0.0 );
+      expect( movableStep( true, &box ) == movableStep( false ), "a movable cylinder forms no sphere-cylinder pair (bit "
+              "for bit as without the cylinder terms)" );
+      expect( rel( box, 2.0 + pe::contactThreshold ) < 1e-12, "a movable cylinder's box is not padded by the band" );
    }
    else if( mode == "refuse" ) {
       // a build whose constraint solver does not record the impulses walls receive
