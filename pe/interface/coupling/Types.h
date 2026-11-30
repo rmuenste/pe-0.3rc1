@@ -130,7 +130,8 @@ enum class ShapeKind {
    cylinder,      //!< pe::Cylinder.
    triangleMesh,  //!< pe::TriangleMesh.
    plane,         //!< pe::Plane (infinite).
-   other          //!< Anything else: unions, inner cylinders, inner meshes.
+   innerCylinder, //!< pe::InnerCylinder: a closed cylindrical container, bodies live inside.
+   other          //!< Anything else: unions, inner meshes.
 };
 //*************************************************************************************************
 
@@ -191,7 +192,82 @@ enum class Setting {
    errorReduction,     //!< Engine::setErrorReduction(): contact error reduction parameter.
    maxIterations,      //!< Engine::setMaxIterations(): contact solver iteration limit.
    contactRelaxation,  //!< Engine::setContactRelaxation(): contact solver relaxation.
-   splitImpulse        //!< Engine::setSplitImpulse() and Engine::splitImpulse().
+   splitImpulse,       //!< Engine::setSplitImpulse() and Engine::splitImpulse().
+   lubrication         //!< Engine::configureLubrication() with a model other than off: the
+                       //!< solver must run pe's lubrication stage (configuring off always works).
+};
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief The pairwise lubrication model of pe's lubrication add-on (Engine::configureLubrication()).
+ * \ingroup coupling
+ *
+ * pe's add-on (pe/core/lubrication/, doc/technical-notes/lubrication-contacts.md) acts on
+ * sphere-sphere and sphere-plane pairs whose surface gap lies in the lubrication band.
+ */
+enum class LubricationModel {
+   off,            //!< No lubrication (the default; pe's results are those of a build without it).
+   kroupaDeficit,  //!< The Kroupa et al. 2016 resistances minus their value at the activation gap:
+                   //!< the sub-grid deficit for a resolved coupling (pe's modelKroupaDeficit).
+   kroupa2016,     //!< The full Kroupa et al. 2016 resistance set (pe's modelKroupa2016).
+   legacy          //!< pe's pre-2026 model: leading-order normal term, approach only (modelLegacy).
+};
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief The time integration of the lubrication impulses within a pe step.
+ * \ingroup coupling
+ */
+enum class LubricationScheme {
+   semiImplicit,   //!< Exact integration of the stiff normal mode (pe's schemeSemiImplicit, default).
+   explicitCapped  //!< Explicit, impulse capped at alphaImpulseCap (pe's schemeExplicitCapped).
+};
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief The configuration of pe's lubrication add-on (Engine::configureLubrication()).
+ * \ingroup coupling
+ *
+ * The defaults are pe's native defaults (SimulationConfig, pe/core/lubrication/Params.cpp) with
+ * the model off. The dynamic viscosity is not part of it: the add-on uses the one of
+ * Engine::setFluidViscosity(). Lengths are in the units of the body positions; a_ref is the
+ * reference radius of a pair (the harmonic mean of two sphere radii, the sphere's radius
+ * against a plane).
+ *
+ * The outer cutoff (the surface gap below which a pair is lubricated) is
+ * h_cut = cutoffFactor * a_ref, reduced to meshClampFactor * meshWidth if that is smaller and
+ * both are positive; cutoffFactor = 0 selects the legacy absolute cutoff absoluteCutoff.
+ * meshWidth is the width of the CFD mesh near the pairs: the resolved flow carries the
+ * lubrication forces down to about that width, the add-on supplies the rest. One scalar for
+ * the whole world (exact for a uniform mesh only).
+ */
+struct LubricationConfig
+{
+   LubricationModel  model = LubricationModel::off;               //!< The model.
+   LubricationScheme scheme = LubricationScheme::semiImplicit;    //!< The integration scheme.
+   double cutoffFactor    = 0.5;    //!< h_cut / a_ref; 0 selects absoluteCutoff (legacy).
+   double absoluteCutoff  = 1e-2;   //!< The legacy absolute cutoff (cutoffFactor = 0), > 0.
+   double meshWidth       = 0.0;    //!< The CFD mesh width (0: none).
+   double meshClampFactor = 0.0;    //!< h_cut <= meshClampFactor * meshWidth (0: no clamp);
+                                    //!< with a model other than off a positive clamp needs a
+                                    //!< positive meshWidth (with off it is not checked).
+   double epsCritical     = 0.1;    //!< h_c / a_ref: the slip length and saturation gap.
+   double minGap          = 1e-8;   //!< The numerical gap floor, > 0.
+   double alphaImpulseCap = 1.0;    //!< Impulse cap factor (explicitCapped only), > 0.
+   double lubricationBlendHalfWidth = 1e-3;  //!< Half-width of the lubrication blend band (an
+                                             //!< absolute length; used when the fraction is 0).
+   double lubricationBlendFraction  = 0.0;   //!< f > 0: the pair's blend half-width is f h_cut
+                                             //!< (relative; 0 <= f <= 0.5), 0: the absolute one.
+   double contactBlendHalfWidth     = 1e-9;  //!< Half-width of the hard-contact blend band.
+   bool tangential       = true;    //!< Sliding (tangential) resistance.
+   bool twisting         = true;    //!< Twisting resistance.
+   bool slipCorrection   = true;    //!< Vinogradova slip correction f*.
+   bool resistSeparation = true;    //!< Resist separation as well as approach.
+   bool wallTerms        = true;    //!< Sphere-plane (wall) resistances.
+   bool aabbInflation    = true;    //!< Pad the detection boxes by the lubrication band.
 };
 //*************************************************************************************************
 
@@ -227,6 +303,8 @@ struct BodyState
    Vec3d         aabbMax;          //!< Upper corner of the axis-aligned bounding box.
    bool          fixed;            //!< Whether the body is fixed (infinite mass).
    bool          shadow;           //!< Whether this is a shadow copy of a remote body (MPI only).
+   bool          wall;             //!< Whether the body is a wall: a plane, an inner cylinder, or
+                                   //!< a cylinder created by Engine::createCylinderWall().
 };
 //*************************************************************************************************
 

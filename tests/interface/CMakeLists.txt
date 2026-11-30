@@ -1238,6 +1238,84 @@ if(NOT PE_USE_MPI)
   add_test(NAME pe-coupling-world COMMAND pe_coupling_world_test)
   set_tests_properties(pe-coupling-world PROPERTIES LABELS "unit;serial;interface;coupling")
 
+  # Lubrication through Engine::configureLubrication(): the API and pe's native setup give the
+  # same trajectory bit for bit, slower approaches than off, the refusals; a solver without the
+  # lubrication stage refuses an enabled model.
+  add_executable(pe_coupling_lubrication_test pe_coupling_lubrication_test.cpp)
+  target_link_libraries(pe_coupling_lubrication_test PRIVATE pe_static_lubstage_fluid)
+  if(PE_USE_JSON)
+    target_compile_definitions(pe_coupling_lubrication_test PRIVATE PE_COUPLING_TEST_NATIVE=1)
+  endif()
+  set(coupling_lub_api ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_lubrication_api.txt)
+  set(coupling_lub_off ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_lubrication_off.txt)
+  add_test(NAME pe-coupling-lubrication-api
+           COMMAND pe_coupling_lubrication_test api ${coupling_lub_api})
+  add_test(NAME pe-coupling-lubrication-off
+           COMMAND pe_coupling_lubrication_test off ${coupling_lub_off})
+  set_tests_properties(pe-coupling-lubrication-api pe-coupling-lubrication-off PROPERTIES
+    LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_SETUP coupling_lub)
+  if(PE_USE_JSON)
+    add_test(NAME pe-coupling-lubrication-native
+             COMMAND pe_coupling_lubrication_test native ${coupling_lub_api} ${coupling_lub_off}
+                     ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_lubrication_deck.json)
+    set_tests_properties(pe-coupling-lubrication-native PROPERTIES
+      LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_REQUIRED coupling_lub)
+  endif()
+  add_test(NAME pe-coupling-lubrication-models
+           COMMAND pe_coupling_lubrication_test models ${coupling_lub_api})
+  set_tests_properties(pe-coupling-lubrication-models PROPERTIES
+    LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_REQUIRED coupling_lub)
+  foreach(model legacy full legacy-frac full-frac)
+    set(coupling_lub_pcp ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_lubrication_plane_${model}.cp)
+    set(coupling_lub_pref ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_lubrication_plane_${model}_ref.txt)
+    add_test(NAME pe-coupling-lubrication-plane-${model}-write
+             COMMAND pe_coupling_lubrication_test planecp-write ${model} ${coupling_lub_pcp} ${coupling_lub_pref})
+    add_test(NAME pe-coupling-lubrication-plane-${model}-read
+             COMMAND pe_coupling_lubrication_test planecp-read ${model} ${coupling_lub_pcp} ${coupling_lub_pref})
+    set_tests_properties(pe-coupling-lubrication-plane-${model}-write PROPERTIES
+      LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_SETUP coupling_lub_plane_${model})
+    set_tests_properties(pe-coupling-lubrication-plane-${model}-read PROPERTIES
+      LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_REQUIRED coupling_lub_plane_${model})
+  endforeach()
+  add_test(NAME pe-coupling-lubrication-blendrange COMMAND pe_coupling_lubrication_test blendrange)
+  set_tests_properties(pe-coupling-lubrication-blendrange PROPERTIES
+    LABELS "integration;serial;interface;coupling;lubrication")
+  add_test(NAME pe-coupling-lubrication-refuse COMMAND pe_coupling_lubrication_test refuse)
+  set_tests_properties(pe-coupling-lubrication-refuse PROPERTIES
+    LABELS "unit;serial;interface;coupling;lubrication")
+  if(NOT coupling_default_solver STREQUAL "pe::response::HardContactAndFluid" AND
+     NOT coupling_default_solver STREQUAL "pe::response::HardContactSemiImplicitTimesteppingSolvers")
+    add_executable(pe_coupling_lubrication_nostage_test pe_coupling_lubrication_test.cpp)
+    target_link_libraries(pe_coupling_lubrication_nostage_test PRIVATE pe_static)
+    add_test(NAME pe-coupling-lubrication-nostage COMMAND pe_coupling_lubrication_nostage_test nostage)
+    set_tests_properties(pe-coupling-lubrication-nostage PROPERTIES
+      LABELS "unit;serial;interface;coupling;lubrication")
+  endif()
+
+  # Cylinder walls (a bob and an inner cylinder): creation, the wall flag, the refusals, hard
+  # contact with the wall at rest and rotating (lateral surfaces and an end cap), a restart with
+  # a rotating bob bit for bit. HardContactAndFluid (the solver of the FEAT coupling).
+  add_executable(pe_coupling_walls_test pe_coupling_walls_test.cpp)
+  target_link_libraries(pe_coupling_walls_test PRIVATE pe_static_lubstage_fluid)
+  add_test(NAME pe-coupling-walls-api COMMAND pe_coupling_walls_test api)
+  add_test(NAME pe-coupling-walls-contact COMMAND pe_coupling_walls_test contact)
+  add_test(NAME pe-coupling-walls-lubrication COMMAND pe_coupling_walls_test lubwalls)
+  add_test(NAME pe-coupling-walls-shortcap COMMAND pe_coupling_walls_test shortcap)
+  add_test(NAME pe-coupling-walls-positivegap COMMAND pe_coupling_walls_test positivegap)
+  set_tests_properties(pe-coupling-walls-api pe-coupling-walls-contact pe-coupling-walls-lubrication
+    pe-coupling-walls-shortcap pe-coupling-walls-positivegap PROPERTIES
+    LABELS "integration;serial;interface;coupling")
+  set(coupling_walls_cp ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_walls.cp)
+  set(coupling_walls_ref ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_walls_ref.txt)
+  add_test(NAME pe-coupling-walls-cpwrite
+           COMMAND pe_coupling_walls_test cpwrite ${coupling_walls_cp} ${coupling_walls_ref})
+  set_tests_properties(pe-coupling-walls-cpwrite PROPERTIES
+    LABELS "integration;serial;interface;coupling" FIXTURES_SETUP coupling_walls)
+  add_test(NAME pe-coupling-walls-cpread
+           COMMAND pe_coupling_walls_test cpread ${coupling_walls_cp} ${coupling_walls_ref})
+  set_tests_properties(pe-coupling-walls-cpread PROPERTIES
+    LABELS "integration;serial;interface;coupling" FIXTURES_REQUIRED coupling_walls)
+
   # Point classification: analytic, spatial index with the grid asserted active, ownership rule,
   # after motion with refresh; the legacy extern "C" queries give the same owners.
   add_executable(pe_coupling_classification_test pe_coupling_classification_test.cpp)

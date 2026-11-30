@@ -326,6 +326,7 @@ New members + JSON keys (naming follows the existing `minEpsLub_` style):
 | (existing) `minEpsLub_`          | real   | `1e-8`         | Final numerical gap floor |
 | (existing) `alphaImpulseCap_`    | real   | `1.0`          | Cap factor, `explicit-capped` scheme only |
 | (existing) `lubricationHysteresisDelta_`, `contactHysteresisDelta_` | real | unchanged | Blend half-widths |
+| `lubricationBlendFraction_` | real | 0 | Outer blend half-width as a fraction of the pair cutoff, b = f h_cut (0 <= f <= 0.5; 0: the absolute `lubricationHysteresisDelta_`). Use it when h_cut is not large against the absolute width (small spheres, a mesh clamp); with `lubricationAabbInflation_` true (the default) f <= 1/2 keeps the end of the ramp inside the detection padding (see coupling-api.md); with the inflation off only the contact padding remains and pairs in the lubrication band can be missed whatever the blend is. Like every lubrication key, a deck that omits it keeps the singleton's current value: a second deck loaded in the same process that wants the absolute width after a deck with a fraction must give `lubricationBlendFraction_: 0` |
 | (existing) `fluidViscosity_`     | real   | unchanged      | `η` in all formulas |
 
 ### 3.3 Parameter flow and layering (why `lubrication::Params` stays)

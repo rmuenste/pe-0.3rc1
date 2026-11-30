@@ -318,6 +318,20 @@ inline std::string bodyForceReason( BodyForce semantics, const char* force )
 
 
 //*************************************************************************************************
+/*!\brief Whether a collision system type runs pe's lubrication stage: the explicit opt-in
+ *        static constexpr bool hasLubricationStage (the same test as pe's native setup,
+ *        pe::HasLubricationStage in pe/interface/support/optional_collision_params.h).
+ */
+template< typename CS, typename = void >
+struct HasLubricationStage : std::false_type {};
+
+template< typename CS >
+struct HasLubricationStage< CS, std::void_t<decltype( CS::hasLubricationStage )> >
+   : std::integral_constant<bool, CS::hasLubricationStage> {};
+//*************************************************************************************************
+
+
+//*************************************************************************************************
 /*!\brief Returns whether a collision system type supports a world setting.
  *
  * \param setting The setting.
@@ -334,6 +348,7 @@ inline bool settingSupportedBy( Setting setting )
       case Setting::maxIterations:     return HasMaxIterations<CS>::value;
       case Setting::contactRelaxation: return HasContactRelaxation<CS>::value;
       case Setting::splitImpulse:      return HasSplitImpulse<CS>::value;
+      case Setting::lubrication:       return HasLubricationStage<CS>::value;
    }
    return false;
 }
@@ -591,6 +606,7 @@ inline const char* settingName( Setting setting )
       case Setting::maxIterations:     return "maxIterations";
       case Setting::contactRelaxation: return "contactRelaxation";
       case Setting::splitImpulse:      return "splitImpulse";
+      case Setting::lubrication:       return "lubrication";
    }
    return "unknown";
 }

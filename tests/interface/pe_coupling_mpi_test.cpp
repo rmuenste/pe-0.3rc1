@@ -210,6 +210,17 @@ static void twoProcesses( int rank )
    expectThrows<std::runtime_error>( [&]() { engine.readCheckpoint( fake ); },
                                      "C: readCheckpoint of a world with a global finite body on 2 "
                                      "processes", "global finite body" );
+   pc::LubricationConfig lub;
+   lub.model = pc::LubricationModel::kroupaDeficit;
+   expectThrows<std::runtime_error>( [&]() { engine.configureLubrication( lub ); },
+                                     "C: lubrication on 2 processes", "lubrication on more than one process",
+                                     "not implemented" );
+   expectThrows<std::runtime_error>( [&]() {
+      engine.createCylinderWall( zero, pc::Vec3d{ { 0.0, 0.0, 1.0 } }, 0.5, 1.0, mat ); },
+      "C: a cylinder wall on 2 processes", "cylinder walls on more than one process" );
+   expectThrows<std::runtime_error>( [&]() {
+      engine.createInnerCylinderWall( zero, pc::Vec3d{ { 0.0, 0.0, 1.0 } }, 5.0, 1.0, mat ); },
+      "C: an inner cylinder wall on 2 processes", "cylinder walls on more than one process" );
    const pc::BodyState g( engine.state( global ) );
    expectThrows<std::runtime_error>( [&]() {
       engine.setKinematicState( global, pc::KinematicState{ g.position, g.orientation, zero,

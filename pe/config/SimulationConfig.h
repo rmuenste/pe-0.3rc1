@@ -341,6 +341,8 @@ public:
     void setGravity(const Vec3& value) { gravity_ = value; }
     real getLubricationHysteresisDelta() const { return lubricationHysteresisDelta_; }
     void setLubricationHysteresisDelta(real value) { lubricationHysteresisDelta_ = value; }
+    real getLubricationBlendFraction() const { return lubricationBlendFraction_; }
+    void setLubricationBlendFraction(real value) { lubricationBlendFraction_ = value; }
     real getContactHysteresisDelta() const { return contactHysteresisDelta_; }
     void setContactHysteresisDelta(real value) { contactHysteresisDelta_ = value; }
     real getAlphaImpulseCap() const { return alphaImpulseCap_; }
@@ -599,6 +601,7 @@ private:
     real fluidDensity_;          //!< Fluid density
     Vec3 gravity_;               //!< Gravity vector
     real lubricationHysteresisDelta_; //!< Half-width of lubrication blend band
+    real lubricationBlendFraction_; //!< Blend half-width as a fraction of the pair cutoff (0: absolute)
     real contactHysteresisDelta_; //!< Half-width of contact blend band
     real alphaImpulseCap_;       //!< Max impulse cap factor for lubrication (explicit-capped scheme)
     real minEpsLub_;             //!< Regularization epsilon for lubrication gap (numerical floor)

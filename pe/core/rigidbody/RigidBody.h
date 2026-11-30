@@ -221,6 +221,16 @@ public:
    //@}
    //**********************************************************************************************
 
+   //**Bounding box functions**********************************************************************
+   /*!\name Bounding box functions */
+   //@{
+   /*!\brief Recomputes the axis-aligned bounding box from the current state (as pe's time
+              integration does at the end of a step); the position and orientation are not
+              touched. */
+   inline void refreshBoundingBox() { calcBoundingBox(); }
+   //@}
+   //**********************************************************************************************
+
    //**Translation functions***********************************************************************
    /*!\name Translation functions */
    //@{

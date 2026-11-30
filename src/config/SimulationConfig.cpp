@@ -114,6 +114,7 @@ SimulationConfig::SimulationConfig()
     , fluidDensity_(1.0)
     , gravity_(0.0, 0.0, -9.81)
     , lubricationHysteresisDelta_(1e-3)
+    , lubricationBlendFraction_(0.0)
     , contactHysteresisDelta_(1e-9)
     , alphaImpulseCap_(1.0)
     , minEpsLub_(1e-8)
@@ -530,6 +531,10 @@ void SimulationConfig::loadFromFile(const std::string &fileName) {
     // Set lubrication hysteresis blend half-width
     if (j.contains("lubricationHysteresisDelta_"))
         config.setLubricationHysteresisDelta(j["lubricationHysteresisDelta_"].get<real>());
+
+    // Set the lubrication blend half-width as a fraction of the pair cutoff (0: the absolute one)
+    if (j.contains("lubricationBlendFraction_"))
+        config.setLubricationBlendFraction(j["lubricationBlendFraction_"].get<real>());
 
     // Set contact hysteresis blend half-width
     if (j.contains("contactHysteresisDelta_"))

@@ -55,6 +55,7 @@
 #include <pe/core.h>
 #include <pe/core/ExclusiveSection.h>
 #include <pe/core/GlobalSection.h>
+#include <pe/core/lubrication/LubricationModel.h>
 #include <pe/core/lubrication/Params.h>
 #include <pe/interface/coupling/Engine.h>
 #include <pe/system/SleepMode.h>
@@ -215,6 +216,7 @@ inline ShapeKind shapeKind( GeomType type )
       case cylinderType:     return ShapeKind::cylinder;
       case triangleMeshType: return ShapeKind::triangleMesh;
       case planeType:        return ShapeKind::plane;
+      case innerCylinderType: return ShapeKind::innerCylinder;
       default:               return ShapeKind::other;
    }
 }
@@ -265,6 +267,80 @@ inline SlabTopology& slabTopology()
 {
    static SlabTopology topology;
    return topology;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief A cylinder wall created by Engine::createCylinderWall() or createInnerCylinderWall().
+ */
+struct CylinderWallRecord
+{
+   const RigidBody* body;   //!< The body the record was made for (compared, never dereferenced).
+   GeomType type;           //!< cylinderType or innerCylinderType.
+   Vec3 axis;               //!< The unit axis as given at creation (pe's real).
+};
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief The cylinder walls of this process, by system id. Process-wide like pe's world (a later
+ *        Engine handle keeps them).
+ *
+ * pe's system ids grow monotonically, except that pe's native binary reader restores the id
+ * counter, so an id can be reused after a native reload. A record therefore matches only the
+ * object it was made for (address and type, see findCylinderWall()), and the records of bodies
+ * that no longer exist are dropped whenever a wall is created (pruneCylinderWalls()); after a
+ * native reload, Engine::acknowledgeWorldReload() drops all records (a new object may even get
+ * the address of a destroyed one).
+ */
+inline std::map<id_t,CylinderWallRecord>& cylinderWalls()
+{
+   static std::map<id_t,CylinderWallRecord> walls;
+   return walls;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief The record of a body if it is a registered cylinder wall, else nullptr.
+ */
+inline const CylinderWallRecord* findCylinderWall( ConstBodyID body )
+{
+   if( body->getType() != cylinderType && body->getType() != innerCylinderType )
+      return nullptr;
+   const auto it( cylinderWalls().find( body->getSystemID() ) );
+   if( it == cylinderWalls().end() || it->second.body != body || it->second.type != body->getType() ||
+       !body->isFixed() )
+      return nullptr;
+   return &it->second;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Drops the records of bodies that are not in pe's body storage (any more).
+ */
+inline void pruneCylinderWalls()
+{
+   auto& storage( theCollisionSystem()->getBodyStorage() );
+   for( auto it=cylinderWalls().begin(); it!=cylinderWalls().end(); ) {
+      bool alive( false );
+      for( auto b=storage.begin(); b!=storage.end() && !alive; ++b )
+         alive = ( b->getSystemID() == it->first && ConstBodyID( *b ) == it->second.body );
+      it = alive ? std::next( it ) : cylinderWalls().erase( it );
+   }
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Whether a body is a wall: a plane, an inner cylinder or a registered cylinder wall.
+ */
+inline bool isWallBody( ConstBodyID body )
+{
+   return body->getType() == planeType || body->getType() == innerCylinderType ||
+          findCylinderWall( body ) != nullptr;
 }
 //*************************************************************************************************
 
@@ -610,7 +686,7 @@ inline void requireCheckpointBuild( const char* function )
  * Refused: a plane with any nonzero velocity component (a kinematic wall under MOBILE_INFINITE;
  * a restart would put it back at its setup offset), a union (its members accumulate their own
  * orientations, which a restore of the union does not reproduce), every other body of
- * ShapeKind::other (inner cylinders, inner meshes), and a finite body with a nonzero force or
+ * ShapeKind::other (inner meshes), and a finite body with a nonzero force or
  * torque slot (a native force waiting for the next step, which the checkpoint does not hold).
  * All comparisons are exact.
  */
@@ -670,6 +746,9 @@ struct Engine::Impl
    std::string checkpointRecord( const char* function, const char* tag, ConstBodyID body ) const;
    std::string reachError( ConstBodyID body, real h ) const;
    int         ownerSlab ( const Vec3& gpos ) const;
+   BodyId      createCylinder( const char* function, bool inner, const Vec3d& centre,
+                               const Vec3d& axis, double radius, double length,
+                               MaterialId material, std::uint64_t userId );
    bool        closingPlane() const { return slabTopology().decomposed &&
 #if HAVE_MPI
       static_cast<int>( slabTopology().halfSpaces.size() ) == MPISettings::size();
@@ -851,6 +930,7 @@ void Engine::Impl::fillState( ConstBodyID body, bool shadow, BodyState& s ) cons
    s.aabbMax         = Vec3d{ { double( box[3] ), double( box[4] ), double( box[5] ) } };
    s.fixed           = body->isFixed();
    s.shadow          = shadow;
+   s.wall            = isWallBody( body );
 }
 //*************************************************************************************************
 
@@ -1449,6 +1529,138 @@ bool Engine::splitImpulse() const
 //*************************************************************************************************
 
 
+//*************************************************************************************************
+/*!\brief Selects and parameterises pe's lubrication add-on.
+ *
+ * \param config The configuration (see LubricationConfig).
+ * \return void
+ * \exception std::runtime_error A model other than off with a solver that does not run pe's
+ *            lubrication stage (Setting::lubrication), or a model other than off on more than
+ *            one process (not implemented yet: pe's shadow-copy margin and the reach rules).
+ * \exception std::logic_error The world holds a body already, or inside an exclusive section.
+ * \exception std::invalid_argument A parameter pe's native setup refuses as well
+ *            (pe::lubrication::checkParameters(): a non-finite or negative value, a gap floor or
+ *            impulse cap that is not positive, a legacy cutoff that is not positive), a value
+ *            that is not finite in pe::real, or a positive meshClampFactor without a positive
+ *            meshWidth with a model other than off (the clamp would silently be disarmed).
+ *
+ * A setup call: it must come before the first body (also before planes) is created, because pe
+ * pads the detection boxes of the bodies by the lubrication band when it files them. The add-on
+ * acts in every pe step (also in every substep of advance()) on the sphere-sphere and
+ * sphere-plane pairs in the band; its impulses are pe's own (nothing passes through
+ * applyLoads()). The parameters live in pe's process-wide lubrication store, like pe's native
+ * setup (applyOptionalLubricationParams()), whose checks and installation it shares; a later
+ * Engine handle of the same process keeps them. With the model off the add-on is disabled and
+ * its blend bands are zero, so pe's results are those of a world that was never configured. The
+ * dynamic viscosity is the one of setFluidViscosity(). pe keeps no lubrication state between
+ * steps (the per-contact data live for one step), so a checkpoint needs none.
+ */
+void Engine::configureLubrication( const LubricationConfig& config )
+{
+   const char* const function( "configureLubrication" );
+   requireNoExclusiveSection( function );
+   const bool enabled( config.model != LubricationModel::off );
+   if( enabled ) {
+      requireSetting( function, Setting::lubrication, "the solver does not run pe's lubrication "
+                      "stage, so no lubrication force would be applied" );
+      requireSingleProcess( function, "lubrication" );
+   }
+   if( theCollisionSystem()->getBodyStorage().size() != 0 )
+      throw std::logic_error( where( function ) + "the world holds bodies already; configure "
+                              "lubrication before the first body is created (pe pads the "
+                              "detection boxes by the lubrication band when it files a body)" );
+   const double values[] = { config.cutoffFactor, config.absoluteCutoff, config.meshWidth,
+                             config.meshClampFactor, config.epsCritical, config.minGap,
+                             config.alphaImpulseCap, config.lubricationBlendHalfWidth,
+                             config.contactBlendHalfWidth, config.lubricationBlendFraction };
+   for( double v : values )
+      if( !finiteReal( v ) )
+         throw std::invalid_argument( where( function ) + "a lubrication parameter is not finite "
+                                      "(also after conversion to pe::real)" );
+   if( enabled && config.meshClampFactor > 0.0 && !( config.meshWidth > 0.0 ) )
+      throw std::invalid_argument( where( function ) + "a positive meshClampFactor needs a "
+                                   "positive meshWidth (the mesh clamp would be disarmed)" );
+
+   lubrication::ParameterSet set;
+   set.enabled = enabled;
+   switch( config.model ) {
+      case LubricationModel::off:           set.model = lubrication::modelKroupa2016;    break;
+      case LubricationModel::kroupaDeficit: set.model = lubrication::modelKroupaDeficit; break;
+      case LubricationModel::kroupa2016:    set.model = lubrication::modelKroupa2016;    break;
+      case LubricationModel::legacy:        set.model = lubrication::modelLegacy;        break;
+      default: throw std::invalid_argument( where( function ) + "unknown lubrication model" );
+   }
+   switch( config.scheme ) {
+      case LubricationScheme::semiImplicit:   set.scheme = lubrication::schemeSemiImplicit;   break;
+      case LubricationScheme::explicitCapped: set.scheme = lubrication::schemeExplicitCapped; break;
+      default: throw std::invalid_argument( where( function ) + "unknown lubrication scheme" );
+   }
+   set.tangential       = config.tangential;
+   set.twisting         = config.twisting;
+   set.slipCorrection   = config.slipCorrection;
+   set.resistSeparation = config.resistSeparation;
+   set.wallTerms        = config.wallTerms;
+   set.aabbInflation    = config.aabbInflation;
+   set.epsCritical      = real( config.epsCritical );
+   set.cutoffFactor     = real( config.cutoffFactor );
+   set.absoluteCutoff   = real( config.absoluteCutoff );
+   set.meshClampFactor  = real( config.meshClampFactor );
+   set.meshDx           = real( config.meshWidth );
+   set.minGap           = real( config.minGap );
+   set.alphaImpulseCap  = real( config.alphaImpulseCap );
+   set.contactHysteresisDelta     = real( config.contactBlendHalfWidth );
+   set.lubricationHysteresisDelta = real( config.lubricationBlendHalfWidth );
+   set.lubricationBlendFraction   = real( config.lubricationBlendFraction );
+   const std::string error( lubrication::checkParameters( set ) );
+   if( !error.empty() )
+      throw std::invalid_argument( where( function ) + error );
+   lubrication::applyParameters( set );
+   impl_->prepared_ = false;
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Returns the lubrication configuration installed in pe's process-wide store.
+ *
+ * \return The configuration; the model is off while the add-on is disabled (then the blend
+ *         half-widths read 0, as installed).
+ */
+LubricationConfig Engine::lubrication() const
+{
+   const lubrication::ParameterSet set( lubrication::currentParameters() );
+   LubricationConfig config;
+   if( !set.enabled )
+      config.model = LubricationModel::off;
+   else if( set.model == lubrication::modelKroupaDeficit )
+      config.model = LubricationModel::kroupaDeficit;
+   else if( set.model == lubrication::modelLegacy )
+      config.model = LubricationModel::legacy;
+   else
+      config.model = LubricationModel::kroupa2016;
+   config.scheme = ( set.scheme == lubrication::schemeExplicitCapped )
+                   ? LubricationScheme::explicitCapped : LubricationScheme::semiImplicit;
+   config.cutoffFactor    = double( set.cutoffFactor );
+   config.absoluteCutoff  = double( set.absoluteCutoff );
+   config.meshWidth       = double( set.meshDx );
+   config.meshClampFactor = double( set.meshClampFactor );
+   config.epsCritical     = double( set.epsCritical );
+   config.minGap          = double( set.minGap );
+   config.alphaImpulseCap = double( set.alphaImpulseCap );
+   config.lubricationBlendHalfWidth = double( set.lubricationHysteresisDelta );
+   config.contactBlendHalfWidth     = double( set.contactHysteresisDelta );
+   config.lubricationBlendFraction  = double( set.lubricationBlendFraction );
+   config.tangential       = set.tangential;
+   config.twisting         = set.twisting;
+   config.slipCorrection   = set.slipCorrection;
+   config.resistSeparation = set.resistSeparation;
+   config.wallTerms        = set.wallTerms;
+   config.aabbInflation    = set.aabbInflation;
+   return config;
+}
+//*************************************************************************************************
+
+
 
 //=================================================================================================
 //
@@ -1733,6 +1945,169 @@ BodyId Engine::createPlane( const Vec3d& normal, double offset, MaterialId mater
    plane->setFixed( true );
    impl_->prepared_ = false;
    return plane->getSystemID();
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Creates a fixed cylinder wall (inner = false: a solid cylinder, bodies live outside,
+ *        e.g. the bob of a Couette cell; inner = true: an inner cylinder, bodies live inside).
+ */
+BodyId Engine::Impl::createCylinder( const char* function, bool inner, const Vec3d& centre,
+                                     const Vec3d& axis, double radius, double length,
+                                     MaterialId material, std::uint64_t userId )
+{
+   requireNoExclusiveSection( function );
+   requireSingleProcess( function, "cylinder walls" );
+   if( material >= Material::count() )
+      throw std::invalid_argument( where( function ) + "invalid material handle" );
+   if( !allFinite( centre ) || !allFinite( axis ) || !finiteReal( radius ) || !finiteReal( length ) )
+      throw std::invalid_argument( where( function ) + "the cylinder is not finite" );
+   if( !( radius > 0.0 ) || !( length > 0.0 ) )
+      throw std::invalid_argument( where( function ) + "the radius and the length must be positive" );
+   const real ax( axis[0] ), ay( axis[1] ), az( axis[2] );
+   const real sq( ax*ax + ay*ay + az*az );
+   if( !( sq >= std::numeric_limits<real>::min() && sq <= std::numeric_limits<real>::max() ) )
+      throw std::invalid_argument( where( function ) + "the cylinder axis cannot be normalized in "
+                                   "pe::real (zero, too small or too large)" );
+   const real len( std::sqrt( sq ) );
+   const Vec3 unit( ax / len, ay / len, az / len );
+
+   // pe's cylinders have their axis along the body's local x axis: the orientation rotates the
+   // x axis onto the given axis u. The half-way quaternion (1 + x.u, x cross u) = (1 + u_x, 0,
+   // -u_z, u_y), normalized, does that exactly up to rounding, without the lost tilt of an angle
+   // from acos() near u = x; it degenerates for u_x near -1, so for u_x < 0 the rotation is
+   // composed of a half turn about z (x onto -x) and the half-way quaternion from -x onto u,
+   // (1 - u_x, 0, u_z, -u_y). Exactly +x gives the identity, exactly -x the half turn about z.
+   const auto halfWay = []( real w, real j, real k ) {
+      const real n( std::sqrt( w*w + j*j + k*k ) );
+      return Quat( w / n, real(0), j / n, k / n );
+   };
+   Quat q;
+   if( unit[0] >= real(0) )
+      q = halfWay( real(1) + unit[0], -unit[2], unit[1] );
+   else
+      q = halfWay( real(1) - unit[0], unit[2], -unit[1] ) * Quat( real(0), real(0), real(0), real(1) );
+
+   BodyID body( nullptr );
+   if( inner ) {
+      InnerCylinderID c( pe::createInnerCylinder( static_cast<id_t>( userId ), toPe( centre ),
+                                                  real( radius ), real( length ),
+                                                  static_cast<MaterialID>( material ) ) );
+      body = c;
+   }
+   else {
+      CylinderID c( pe::createCylinder( static_cast<id_t>( userId ), toPe( centre ),
+                                        real( radius ), real( length ),
+                                        static_cast<MaterialID>( material ) ) );
+      body = c;
+   }
+   body->setFixed( true );
+   body->setOrientation( q );
+   pruneCylinderWalls();
+   cylinderWalls()[body->getSystemID()] = CylinderWallRecord{ body, body->getType(), unit };
+   prepared_ = false;
+   return body->getSystemID();
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Creates a fixed solid cylinder as a wall (bodies live outside it).
+ *
+ * \param centre The centre of the cylinder.
+ * \param axis The direction of its axis (need not be normalized, must not be zero).
+ * \param radius The radius (> 0).
+ * \param length The length along the axis (> 0).
+ * \param material The material.
+ * \param userId The user id.
+ * \return The system id.
+ * \exception std::invalid_argument Invalid material, a non-finite value, a radius or length
+ *            that is not positive, an axis that cannot be normalized.
+ * \exception std::runtime_error On more than one process (not implemented yet).
+ * \exception std::logic_error Inside an exclusive section.
+ *
+ * A wall in the sense of BodyState::wall: fixed, never coupled to a fluid by the caller. pe
+ * detects its contacts with spheres (GJK/EPA); pe's lubrication add-on has no sphere-cylinder
+ * pair (its pre-contacts exist for sphere-sphere and sphere-plane pairs only). It may rotate
+ * about its axis (setWallRotation()).
+ */
+BodyId Engine::createCylinderWall( const Vec3d& centre, const Vec3d& axis, double radius,
+                                   double length, MaterialId material, std::uint64_t userId )
+{
+   return impl_->createCylinder( "createCylinderWall", false, centre, axis, radius, length,
+                                 material, userId );
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Creates a fixed inner cylinder as a wall: a closed cylindrical container (lateral
+ *        surface and both end caps), bodies live inside.
+ *
+ * Parameters and exceptions as createCylinderWall(). pe detects its contacts with spheres
+ * analytically (MaxContacts::collideSphereInnerCylinder()); it also creates contacts at a
+ * positive gap below pe's wallThreshold.
+ */
+BodyId Engine::createInnerCylinderWall( const Vec3d& centre, const Vec3d& axis, double radius,
+                                        double length, MaterialId material, std::uint64_t userId )
+{
+   return impl_->createCylinder( "createInnerCylinderWall", true, centre, axis, radius, length,
+                                 material, userId );
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Prescribes the rotation of a cylinder wall about its axis.
+ *
+ * \param wall A wall created by createCylinderWall() or createInnerCylinderWall().
+ * \param angularSpeed The angular speed Omega about the axis given at creation (right-handed).
+ * \return void
+ * \exception std::invalid_argument No such local body, not a cylinder wall (planes cannot
+ *            rotate), or a speed that is not finite (also in pe::real).
+ * \exception std::runtime_error pe is built without MOBILE_INFINITE (a fixed body would
+ *            ignore the velocity).
+ * \exception std::logic_error Inside an exclusive section.
+ *
+ * The wall keeps its infinite mass; it gets the angular velocity Omega times the unit axis and
+ * no linear velocity, which pe uses as the surface velocity of the wall in its contacts (and in
+ * its friction): a contact point p moves with Omega axis x (p - centre). pe integrates the
+ * wall's orientation with it in every step (the shape is invariant under this rotation; the
+ * orientation is state that writeCheckpoint() records for fixed bodies and readCheckpoint()
+ * restores, so a restart continues bit for bit). Omega = 0 stops the wall.
+ */
+void Engine::setWallRotation( BodyId wall, double angularSpeed )
+{
+   const char* const function( "setWallRotation" );
+   requireNoExclusiveSection( function );
+   const BodyID body( impl_->findLocal( function, wall ) );
+   const CylinderWallRecord* record( findCylinderWall( body ) );
+   if( record == nullptr )
+      throw std::invalid_argument( where( function ) + "body " + idString( wall ) + " is not a "
+                                   "cylinder wall (createCylinderWall(), createInnerCylinderWall())" );
+   if( !finiteReal( angularSpeed ) )
+      throw std::invalid_argument( where( function ) + "the angular speed is not finite" );
+#if !( defined( MOBILE_INFINITE ) && MOBILE_INFINITE )
+   throw std::runtime_error( where( function ) + "pe is built without MOBILE_INFINITE "
+                             "(PE_MOBILE_INFINITE=OFF): a fixed body ignores a velocity" );
+#else
+   body->setLinearVel( Vec3( 0, 0, 0 ) );
+   body->setAngularVel( record->axis * real( angularSpeed ) );
+   impl_->prepared_ = false;
+#endif
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Returns whether a local body is a wall (BodyState::wall).
+ *
+ * \exception std::invalid_argument No such local body.
+ */
+bool Engine::isWall( BodyId id ) const
+{
+   return isWallBody( impl_->findLocal( "isWall", id ) );
 }
 //*************************************************************************************************
 
@@ -2137,9 +2512,14 @@ void Engine::addLoad( BodyId id, const Vec3d& force, const Vec3d& torque )
  * matches the Engine's empty load history: bodies created by pe's reader start without it
  * anyway (the reader does not save it), and a body that survived or was given a fluid force
  * natively since is reset to the same state. The kinematic state is not touched.
+ *
+ * The cylinder-wall records (createCylinderWall(), createInnerCylinderWall()) are dropped: the
+ * reader creates new body objects, and a restored id may name another body. Cylinders of the
+ * reloaded world are therefore not walls for the Engine; recreate walls through the API.
  */
 void Engine::acknowledgeWorldReload()
 {
+   cylinderWalls().clear();
    auto& storage( theCollisionSystem()->getBodyStorage() );
    for( auto it=storage.begin(); it!=storage.end(); ++it )
       it->setPrevFluidForce( false, Vec3(), Vec3() );
@@ -2420,6 +2800,15 @@ void Engine::advance( double dt, unsigned int substeps )
 
    detail::ActiveCollisionSystem& cs( *theCollisionSystem() );
    const DiagnosticsOffScope quiet( cs );
+   // A plane pads its detection box by the lubrication band of the largest registered sphere
+   // radius (PlaneBase::calcBoundingBox()) when the box is computed: at creation (before the
+   // spheres, radius 0) and at the end of every pe step. Recomputing the boxes of the planes here
+   // makes the first step after a creation, readCheckpoint() or a native reload see the same box
+   // as a step of an uninterrupted run (with lubrication off the box is the creation box bit for
+   // bit). Only the box: the plane's normal, offset and position are not touched.
+   for( auto it=cs.getBodyStorage().begin(); it!=cs.getBodyStorage().end(); ++it )
+      if( it->getType() == planeType )
+         it->refreshBoundingBox();
    for( unsigned int i=0; i<substeps; ++i ) {
       if( parallelRun() && slabTopology().decomposed &&
           ( processCount() > 2 || impl_->closingPlane() ) ) {

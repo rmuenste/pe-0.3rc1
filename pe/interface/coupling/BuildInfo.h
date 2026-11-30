@@ -94,6 +94,8 @@ struct BuildInfo
    int         realDigits;             //!< Mantissa digits of pe::real (53: double, 24: float).
    bool        checkpointsSupported;   //!< The build can write and read bitwise checkpoints:
                                        //!< no sleep mode and realDigits <= 53 (on one process).
+   bool        lubricationStage;       //!< The solver runs pe's lubrication stage
+                                       //!< (isSupported( Setting::lubrication )).
 };
 //*************************************************************************************************
 
