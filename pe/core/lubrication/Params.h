@@ -100,6 +100,18 @@ void setResistSeparation( bool on );
 bool getWallTerms();
 void setWallTerms( bool on );
 
+// Sphere-cylinder lubrication: pairs of a sphere and the lateral surface of a Cylinder (sphere
+// outside, convex wall) or an InnerCylinder (sphere inside, concave wall), treated as wall pairs
+// with the curvature factor of the leading normal term (cylinderCurvatureFactor() in
+// LubricationModel.h). Off by default: every result without it is unchanged bit for bit.
+bool getCylinderWallTerms();
+void setCylinderWallTerms( bool on );
+
+// True if a sphere of radius a and a cylinder wall of radius R form a lubrication pair at all:
+// the curvature factor is exact to leading order in a / R only, so a pair with 2 a > R (a sphere
+// not small against the wall's radius) is excluded (hard contacts only)
+inline bool cylinderPairAdmissible( real a, real R ) { return real(2) * a <= R; }
+
 // eps_c = h_c / a_ref: saturation distance / slip length scale
 real getEpsCritical();
 void setEpsCritical( real eps );
@@ -210,6 +222,7 @@ struct ParameterSet {
    real contactHysteresisDelta     = real(1e-9);
    real lubricationHysteresisDelta = real(1e-3);
    real lubricationBlendFraction   = real(0);   //!< f: the pair's blend half-width f h_cut (0: absolute).
+   bool cylinderWallTerms          = false;     //!< Sphere-cylinder wall pairs (off: none).
 };
 
 ParameterSet currentParameters();

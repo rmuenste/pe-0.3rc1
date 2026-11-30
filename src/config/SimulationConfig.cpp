@@ -129,6 +129,7 @@ SimulationConfig::SimulationConfig()
     , lubricationSlipCorrection_(true)
     , lubricationOnSeparation_(true)
     , lubricationWallTerms_(true)
+    , lubricationCylinderWallTerms_(false)
     , lubricationEpsCritical_(0.1)
     , lubricationCutoffFactor_(0.5)
     , lubricationMeshClampFactor_(0.0)
@@ -573,6 +574,10 @@ void SimulationConfig::loadFromFile(const std::string &fileName) {
 
     if (j.contains("lubricationWallTerms_"))
         config.setLubricationWallTerms(j["lubricationWallTerms_"].get<bool>());
+
+    // Sphere-cylinder lubrication (lateral surfaces of cylinders and inner cylinders); off by default
+    if (j.contains("lubricationCylinderWallTerms_"))
+        config.setLubricationCylinderWallTerms(j["lubricationCylinderWallTerms_"].get<bool>());
 
     if (j.contains("lubricationEpsCritical_"))
         config.setLubricationEpsCritical(j["lubricationEpsCritical_"].get<real>());

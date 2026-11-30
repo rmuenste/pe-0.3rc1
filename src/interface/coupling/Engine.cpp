@@ -57,6 +57,7 @@
 #include <pe/core/GlobalSection.h>
 #include <pe/core/lubrication/LubricationModel.h>
 #include <pe/core/lubrication/Params.h>
+#include <pe/core/response/WallLoads.h>
 #include <pe/interface/coupling/Engine.h>
 #include <pe/system/SleepMode.h>
 #include <pe/util/Limits.h>
@@ -733,6 +734,12 @@ inline void requireCheckpointScope( const char* function )
  */
 struct Engine::Impl
 {
+   //**Wall loads (wallLoad())*********************************************************************
+   std::map<BodyId, WallLoad> wallLoads_;            //!< Per wall with impulses, last advance().
+   bool                       wallLoadsAvailable_ = false;
+   double                     wallLoadTime_       = 0.0;
+   //**********************************************************************************************
+
    //**Utility functions***************************************************************************
    BodyID find         ( BodyId id, bool& shadow ) const;
    BodyID findLocal    ( const char* function, BodyId id ) const;
@@ -1320,6 +1327,9 @@ Engine::Engine()
       impl_.reset( new Impl() );
       impl_->world_           = theWorld();
       impl_->overridden_      = parallelRun();
+      // the impulses walls receive (wallLoad()); recording them changes no result
+      wallloads::clear();
+      wallloads::setEnabled( true );
    }
    catch( ... ) {
       engineExists.store( false );
@@ -1342,6 +1352,8 @@ Engine::Engine()
  */
 Engine::~Engine()
 {
+   wallloads::setEnabled( false );
+   wallloads::clear();
    impl_.reset();
    engineExists.store( false );
 }
@@ -1601,6 +1613,7 @@ void Engine::configureLubrication( const LubricationConfig& config )
    set.resistSeparation = config.resistSeparation;
    set.wallTerms        = config.wallTerms;
    set.aabbInflation    = config.aabbInflation;
+   set.cylinderWallTerms = config.cylinderWallTerms;
    set.epsCritical      = real( config.epsCritical );
    set.cutoffFactor     = real( config.cutoffFactor );
    set.absoluteCutoff   = real( config.absoluteCutoff );
@@ -1656,6 +1669,7 @@ LubricationConfig Engine::lubrication() const
    config.resistSeparation = set.resistSeparation;
    config.wallTerms        = set.wallTerms;
    config.aabbInflation    = set.aabbInflation;
+   config.cylinderWallTerms = set.cylinderWallTerms;
    return config;
 }
 //*************************************************************************************************
@@ -2028,9 +2042,9 @@ BodyId Engine::Impl::createCylinder( const char* function, bool inner, const Vec
  * \exception std::logic_error Inside an exclusive section.
  *
  * A wall in the sense of BodyState::wall: fixed, never coupled to a fluid by the caller. pe
- * detects its contacts with spheres (GJK/EPA); pe's lubrication add-on has no sphere-cylinder
- * pair (its pre-contacts exist for sphere-sphere and sphere-plane pairs only). It may rotate
- * about its axis (setWallRotation()).
+ * detects its contacts with spheres (GJK/EPA). pe's lubrication add-on pairs a sphere with its
+ * lateral surface only with LubricationConfig::cylinderWallTerms (off by default). It may rotate
+ * about its axis (setWallRotation()); the load the bodies exert on it is wallLoad().
  */
 BodyId Engine::createCylinderWall( const Vec3d& centre, const Vec3d& axis, double radius,
                                    double length, MaterialId material, std::uint64_t userId )
@@ -2047,7 +2061,8 @@ BodyId Engine::createCylinderWall( const Vec3d& centre, const Vec3d& axis, doubl
  *
  * Parameters and exceptions as createCylinderWall(). pe detects its contacts with spheres
  * analytically (MaxContacts::collideSphereInnerCylinder()); it also creates contacts at a
- * positive gap below pe's wallThreshold.
+ * positive gap below pe's wallThreshold. Lubrication pairs with the lateral surface exist with
+ * LubricationConfig::cylinderWallTerms only (the end caps have hard contacts only).
  */
 BodyId Engine::createInnerCylinderWall( const Vec3d& centre, const Vec3d& axis, double radius,
                                         double length, MaterialId material, std::uint64_t userId )
@@ -2108,6 +2123,43 @@ void Engine::setWallRotation( BodyId wall, double angularSpeed )
 bool Engine::isWall( BodyId id ) const
 {
    return isWallBody( impl_->findLocal( "isWall", id ) );
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
+/*!\brief Returns the load the bodies exerted on a wall during the last advance() (WallLoad).
+ *
+ * \param wall A wall (isWall()): a plane, a cylinder wall or an inner cylinder wall.
+ * \return The time-averaged force and torque (about BodyState::position of the wall), with
+ *         the parts of the hard contacts and of the lubrication add-on; all zero and
+ *         WallLoad::available false before the first advance() and after readCheckpoint() until
+ *         the next advance() (a checkpoint does not store it: the series of a restarted run
+ *         equals that of the uninterrupted run from the first resumed advance() on).
+ * \exception std::invalid_argument No such local body, or the body is not a wall.
+ * \exception std::runtime_error On more than one process (not implemented yet).
+ *
+ * pe records, per pe step, the final impulse of every hard contact with a fixed body and every
+ * lubrication impulse with a fixed body (pe/core/response/WallLoads.h); advance() sums them over
+ * its substeps and divides by its step size. A wall without contacts in the step has zero load.
+ */
+WallLoad Engine::wallLoad( BodyId wall ) const
+{
+   requireSingleProcess( "wallLoad", "the wall load" );
+   ConstBodyID body( impl_->findLocal( "wallLoad", wall ) );
+   if( !isWallBody( body ) )
+      throw std::invalid_argument( where( "wallLoad" ) + "body " + std::to_string( wall ) +
+                                   " is not a wall" );
+   WallLoad load = WallLoad();
+   load.available = impl_->wallLoadsAvailable_;
+   load.time = impl_->wallLoadsAvailable_ ? impl_->wallLoadTime_ : 0.0;
+   const auto it( impl_->wallLoads_.find( wall ) );
+   if( impl_->wallLoadsAvailable_ && it != impl_->wallLoads_.end() ) {
+      load = it->second;
+      load.available = true;
+      load.time = impl_->wallLoadTime_;
+   }
+   return load;
 }
 //*************************************************************************************************
 
@@ -2528,6 +2580,9 @@ void Engine::acknowledgeWorldReload()
    impl_->meshVolumes_.clear();
    impl_->overridden_ = parallelRun();   // as after construction: synchronize before stepping
    loadsAppliedThisStep.store( false );
+   impl_->wallLoads_.clear();            // as after readCheckpoint(): none until advance()
+   impl_->wallLoadsAvailable_ = false;
+   wallloads::clear();
 }
 //*************************************************************************************************
 
@@ -2809,6 +2864,17 @@ void Engine::advance( double dt, unsigned int substeps )
    for( auto it=cs.getBodyStorage().begin(); it!=cs.getBodyStorage().end(); ++it )
       if( it->getType() == planeType )
          it->refreshBoundingBox();
+   // With the sphere-cylinder lubrication a cylinder wall pads its box in the same way
+   // (CylinderBase::calcBoundingBox()); without it the box is not touched (so that no coarse
+   // detection, and no contact order, differs from pe's native code).
+   if( lubrication::isEnabled() && lubrication::getCylinderWallTerms() )
+      for( auto it=cs.getBodyStorage().begin(); it!=cs.getBodyStorage().end(); ++it )
+         if( it->getType() == cylinderType && it->isFixed() )
+            it->refreshBoundingBox();
+   // the wall loads of this advance(): the impulses of its pe steps (see wallLoad())
+   impl_->wallLoadsAvailable_ = false;
+   impl_->wallLoads_.clear();
+   wallloads::clear();
    for( unsigned int i=0; i<substeps; ++i ) {
       if( parallelRun() && slabTopology().decomposed &&
           ( processCount() > 2 || impl_->closingPlane() ) ) {
@@ -2878,6 +2944,25 @@ void Engine::advance( double dt, unsigned int substeps )
    loadsAppliedThisStep.store( false );
    impl_->prepared_ = false;
    impl_->pruneVolumes();
+
+   // the time-averaged wall loads (impulses / dt), by system id
+   const real inv( real(1) / real( dt ) );
+   const auto toVec = []( const Vec3& v ) { return Vec3d{ { double( v[0] ), double( v[1] ), double( v[2] ) } }; };
+   for( const auto& r : wallloads::records() ) {
+      WallLoad load = WallLoad();
+      load.contactForce      = toVec( r.second.contactLinear * inv );
+      load.contactTorque     = toVec( r.second.contactAngular * inv );
+      load.lubricationForce  = toVec( r.second.lubricationLinear * inv );
+      load.lubricationTorque = toVec( r.second.lubricationAngular * inv );
+      load.force  = toVec( ( r.second.contactLinear + r.second.lubricationLinear ) * inv );
+      load.torque = toVec( ( r.second.contactAngular + r.second.lubricationAngular ) * inv );
+      load.time = dt;
+      load.available = true;
+      impl_->wallLoads_.emplace( BodyId( r.first ), load );
+   }
+   wallloads::clear();
+   impl_->wallLoadTime_ = dt;
+   impl_->wallLoadsAvailable_ = true;
 }
 //*************************************************************************************************
 
@@ -3470,6 +3555,10 @@ void Engine::readCheckpoint( std::istream& is )
    loadsAppliedThisStep.store( false );
    impl_->prepared_ = false;
    if( parallel ) impl_->overridden_ = true;
+   // the wall loads refer to the step before the checkpoint: not available until advance()
+   impl_->wallLoads_.clear();
+   impl_->wallLoadsAvailable_ = false;
+   wallloads::clear();
 
    const auto write = [&]( BodyID body, const Record& e ) {
       impl_->overrideState( body, e.state );

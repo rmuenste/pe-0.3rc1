@@ -375,6 +375,8 @@ public:
     void setLubricationOnSeparation(bool value) { lubricationOnSeparation_ = value; }
     bool getLubricationWallTerms() const { return lubricationWallTerms_; }
     void setLubricationWallTerms(bool value) { lubricationWallTerms_ = value; }
+    bool getLubricationCylinderWallTerms() const { return lubricationCylinderWallTerms_; }
+    void setLubricationCylinderWallTerms(bool value) { lubricationCylinderWallTerms_ = value; }
     real getLubricationEpsCritical() const { return lubricationEpsCritical_; }
     void setLubricationEpsCritical(real value) { lubricationEpsCritical_ = value; }
     real getLubricationCutoffFactor() const { return lubricationCutoffFactor_; }
@@ -613,6 +615,7 @@ private:
     bool lubricationSlipCorrection_; //!< Vinogradova slip correction f*
     bool lubricationOnSeparation_; //!< Resist separating motion (suction) as well
     bool lubricationWallTerms_;  //!< Dedicated wall resqistance set for sphere-plane pairs
+    bool lubricationCylinderWallTerms_; //!< Sphere-cylinder wall pairs (off: none)
     real lubricationEpsCritical_; //!< eps_c = h_c/a_ref saturation/slip-length scale
     real lubricationCutoffFactor_; //!< eps_cut = h_cut/a_ref outer cutoff; 0 = legacy absolute
     real lubricationMeshClampFactor_; //!< Mesh clamp c: h_cut capped at c*dx_CFD; 0 = off

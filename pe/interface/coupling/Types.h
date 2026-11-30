@@ -268,6 +268,10 @@ struct LubricationConfig
    bool resistSeparation = true;    //!< Resist separation as well as approach.
    bool wallTerms        = true;    //!< Sphere-plane (wall) resistances.
    bool aabbInflation    = true;    //!< Pad the detection boxes by the lubrication band.
+   bool cylinderWallTerms = false;  //!< Sphere-cylinder wall pairs: the lateral surfaces of
+                                    //!< cylinder walls and inner cylinder walls, the wall
+                                    //!< resistances with the curvature factor of the normal
+                                    //!< term (off: no lubrication with cylinder walls).
 };
 //*************************************************************************************************
 
@@ -279,6 +283,32 @@ struct LubricationConfig
 //  STRUCTURES
 //
 //=================================================================================================
+
+//*************************************************************************************************
+/*!\brief The load the bodies exerted on a wall during the last Engine::advance().
+ * \ingroup coupling
+ *
+ * The sum of the impulses the wall received in all pe steps of the last advance() (the final
+ * impulses of the hard contacts with the wall and the lubrication impulses of the add-on's
+ * pairs with the wall), divided by the advanced time: a time average over the coupling step.
+ * The torques are about the wall's reference point, BodyState::position of the wall (a cylinder
+ * wall's centre on its axis, a plane's anchor point normal * offset). Forces act ON the wall.
+ * Fluid loads are not part of it (the wall is not coupled to a fluid by the layer).
+ */
+struct WallLoad
+{
+   Vec3d  force;              //!< Total force on the wall (contact + lubrication).
+   Vec3d  torque;             //!< Total torque on the wall about its reference point.
+   Vec3d  contactForce;       //!< Part of the hard contacts.
+   Vec3d  contactTorque;      //!< Part of the hard contacts.
+   Vec3d  lubricationForce;   //!< Part of the lubrication add-on.
+   Vec3d  lubricationTorque;  //!< Part of the lubrication add-on.
+   double time;               //!< The advanced time the impulses were divided by (0: none).
+   bool   available;          //!< False (all zero) before the first advance() and after
+                              //!< readCheckpoint() until the next advance().
+};
+//*************************************************************************************************
+
 
 //*************************************************************************************************
 /*!\brief Snapshot of the state of one rigid body.

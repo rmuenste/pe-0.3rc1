@@ -45,6 +45,9 @@
 
 #include <pe/core/lubrication/LubricationModel.h>
 #include <pe/core/lubrication/Params.h>
+#include <pe/core/response/WallLoads.h>
+#include <pe/core/rigidbody/Cylinder.h>
+#include <pe/core/rigidbody/InnerCylinder.h>
 #include <pe/core/rigidbody/Sphere.h>
 #include <pe/core/Settings.h>
 #include <pe/core/TimeStep.h>
@@ -125,8 +128,11 @@ struct StageDiagnostics {
  * \return Summary diagnostics for the invocation.
  *
  * Acts only on contacts carrying the lubrication flag; hard contacts are left untouched
- * for the caller's constraint solver. Supports sphere-sphere and sphere-plane pairs;
- * any other geometry is skipped.
+ * for the caller's constraint solver. Supports sphere-sphere and sphere-plane pairs and, with
+ * getCylinderWallTerms(), pairs of a sphere (body 1) and the lateral surface of a Cylinder or an
+ * InnerCylinder (body 2) as wall pairs with the curvature factor of the leading normal term; any
+ * other geometry is skipped. With the wall-load accumulation on (pe/core/response/WallLoads.h),
+ * every impulse a fixed body receives here is recorded.
  */
 template< typename Contacts >   // Type of the solver's contact container
 inline StageDiagnostics applyLubricationStage( const Contacts& contacts,
@@ -227,6 +233,7 @@ inline StageDiagnostics applyLubricationStage( const Contacts& contacts,
       real R_eff = real(0);
       real aRef  = real(0);
       bool wall  = false;
+      real curvature = real(1);   // factor of the leading normal term (sphere-cylinder pairs)
       if( b1->getType() == sphereType && b2->getType() == sphereType ) {
          SphereID s1 = static_body_cast<Sphere>( b1 );
          SphereID s2 = static_body_cast<Sphere>( b2 );
@@ -246,6 +253,21 @@ inline StageDiagnostics applyLubricationStage( const Contacts& contacts,
          R_eff = s2->getRadius();
          aRef  = R_eff;
          wall  = true;
+      }
+      else if( b1->getType() == sphereType &&
+               ( b2->getType() == cylinderType || b2->getType() == innerCylinderType ) ) {
+         // sphere-cylinder wall pair: the fine detection creates it (with the sphere as body 1,
+         // on the lateral surface, for cylinderPairAdmissible() radii) only with
+         // getCylinderWallTerms(). The wall resistances of a sphere-plane pair, aRef = the
+         // sphere's radius, and the curvature factor of the leading normal term
+         SphereID s1 = static_body_cast<Sphere>( b1 );
+         const bool concave( b2->getType() == innerCylinderType );
+         const real R( concave ? static_body_cast<InnerCylinder>( b2 )->getRadius()
+                               : static_body_cast<Cylinder>( b2 )->getRadius() );
+         R_eff = s1->getRadius();
+         aRef  = R_eff;
+         wall  = true;
+         curvature = cylinderCurvatureFactor( R_eff, R, concave );
       }
       else {
          // For now only sphere-sphere and sphere-plane
@@ -272,8 +294,9 @@ inline StageDiagnostics applyLubricationStage( const Contacts& contacts,
          }
 
          const real gap = std::max( h, lubCfg.minGap );
-         const real Fmag_uncapped =
-            legacyForceMagnitude( gap, R_eff, lubCfg.viscosity, vrn );
+         const real Fmag_uncapped = ( curvature == real(1) )
+            ? legacyForceMagnitude( gap, R_eff, lubCfg.viscosity, vrn )
+            : legacyForceMagnitude( gap, R_eff, lubCfg.viscosity, vrn ) * curvature;
          real Fmag_capped = Fmag_uncapped;
 
          // Impulse capping relative to approach momentum; cap scaled by the blend
@@ -292,6 +315,10 @@ inline StageDiagnostics applyLubricationStage( const Contacts& contacts,
          dw[i1] += b1->getInvInertia() * ( r1 % ( F * dt ) );
          dv[i2] -= invm2 * F * dt;
          dw[i2] += b2->getInvInertia() * ( r2 % ( -F * dt ) );
+         if( wallloads::isEnabled() ) {
+            if( b1->isFixed() ) wallloads::addLubrication( b1->getSystemID(), F * dt, r1 % ( F * dt ) );
+            if( b2->isFixed() ) wallloads::addLubrication( b2->getSystemID(), -F * dt, r2 % ( -F * dt ) );
+         }
 
          ++diag.numContacts;
          diag.dissipation += trans( F * dt ) * gdot;
@@ -318,6 +345,7 @@ inline StageDiagnostics applyLubricationStage( const Contacts& contacts,
       kin.aRef = aRef;  kin.wall = wall;
       kin.hCut = lubricationCutoff( aRef );   // activation gap (mesh clamp included);
                                               // consumed by modelKroupaDeficit only
+      kin.curvature = curvature;
 
       const PairWrench wr = computeWrench( kin, lubCfg );
 
@@ -328,7 +356,7 @@ inline StageDiagnostics applyLubricationStage( const Contacts& contacts,
          // Normal mode: exact exponential update of the relative normal velocity.
          // |Jn| < m_eff |vrn| by construction: unconditionally stable, no cap needed.
          if( vrn < real(0) || lubCfg.resistSeparation ) {
-            const real Kn = normalResistance( h, aRef, wall, lubCfg, kin.hCut );
+            const real Kn = normalResistance( h, aRef, wall, lubCfg, kin.hCut, curvature );
             J = -m_eff * ( real(1) - std::exp( -Kn * dt / m_eff ) ) * vrn * n;
          }
 
@@ -380,6 +408,14 @@ inline StageDiagnostics applyLubricationStage( const Contacts& contacts,
       dw[i1] += b1->getInvInertia() * ( r1 % Jw + L1w );
       dv[i2] -= invm2 * Jw;
       dw[i2] += b2->getInvInertia() * ( r2 % ( -Jw ) + L2w );
+      if( wallloads::isEnabled() ) {
+         // The fixed body receives the reaction of the pair's load on its partner: -J at the
+         // contact point and the pure torque of its side. For a wall pair the model has no pure
+         // torque on the wall side (M2 = 0); the film carries no net moment (Stokes, no fluid
+         // inertia), so the wall's pure torque is the reaction -M1 of the sphere's.
+         if( b1->isFixed() ) wallloads::addLubrication( b1->getSystemID(), Jw, r1 % Jw + L1w );
+         if( b2->isFixed() ) wallloads::addLubrication( b2->getSystemID(), -Jw, r2 % ( -Jw ) + ( wall ? -L1w : L2w ) );
+      }
 
       // Diagnostics
       ++diag.numContacts;

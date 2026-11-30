@@ -44,6 +44,7 @@ bool twisting         = true;
 bool slipCorrection   = true;
 bool resistSeparation = true;
 bool wallTerms        = true;
+bool cylinderWallTerms = false;   // sphere-cylinder pairs: opt-in, every default result unchanged
 real epsCritical      = real(0.1);
 real cutoffFactor     = real(0.5);
 real meshClampFactor  = real(0);
@@ -143,6 +144,9 @@ void setResistSeparation( bool on ) { resistSeparation = on; }
 bool getWallTerms()           { return wallTerms; }
 void setWallTerms( bool on )  { wallTerms = on; }
 
+bool getCylinderWallTerms()           { return cylinderWallTerms; }
+void setCylinderWallTerms( bool on )  { cylinderWallTerms = on; }
+
 real getEpsCritical()         { return epsCritical; }
 void setEpsCritical( real e ) { epsCritical = e; }
 
@@ -239,6 +243,7 @@ ParameterSet currentParameters()
    set.contactHysteresisDelta     = contactHystDelta;
    set.lubricationHysteresisDelta = lubricationHystDelta;
    set.lubricationBlendFraction   = lubricationBlendFrac;
+   set.cylinderWallTerms          = cylinderWallTerms;
    return set;
 }
 //*************************************************************************************************
@@ -326,6 +331,8 @@ void applyParameters( const ParameterSet& set )
    setContactHysteresisDelta( set.enabled ? set.contactHysteresisDelta : real(0) );
    setLubricationHysteresisDelta( set.enabled ? set.lubricationHysteresisDelta : real(0) );
    setLubricationBlendFraction( set.enabled ? set.lubricationBlendFraction : real(0) );
+   // the cylinder pairs change the detection boxes of cylinder walls: off with the add-on off
+   setCylinderWallTerms( set.enabled && set.cylinderWallTerms );
 }
 //*************************************************************************************************
 

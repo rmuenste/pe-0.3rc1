@@ -49,6 +49,7 @@
 #include <pe/core/io/BodySimpleAsciiWriter.h>
 #include <pe/core/joint/JointStorage.h>
 #include <pe/core/lubrication/LubricationStage.h>
+#include <pe/core/response/WallLoads.h>
 #include <pe/core/lubrication/Params.h>
 #include <pe/core/Marshalling.h>
 #include <pe/core/MPI.h>
@@ -2399,6 +2400,18 @@ void CollisionSystem< C<CD,FD,BG,response::HardContactSemiImplicitTimesteppingSo
    // and therefore the same on every process.
    if( useRestitution_ && useRestitutionPostPass_ )
       RestitutionPass::run( *this, dtinv );
+
+   // Wall loads (opt-in, pe/core/response/WallLoads.h): the final impulse of every hard contact
+   // with a fixed body is what that body received in this step (p_ acts on body 1, -p_ on body 2;
+   // the split-impulse pseudo impulses below are a position correction, not momentum)
+   if( wallloads::isEnabled() ) {
+      for( size_t i = 0; i < p_.size(); ++i ) {
+         if( body1_[i]->isFixed() )
+            wallloads::addContact( body1_[i]->getSystemID(), p_[i], r1_[i] % p_[i] );
+         if( body2_[i]->isFixed() )
+            wallloads::addContact( body2_[i]->getSystemID(), -p_[i], r2_[i] % ( -p_[i] ) );
+      }
+   }
 
    // Split impulse: the position solve. Normal-only, non-negative pseudo impulses on separate
    // pseudo velocities, with the same iteration count and the same synchronisation as the

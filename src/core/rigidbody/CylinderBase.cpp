@@ -38,6 +38,7 @@
 #include <pe/core/Materials.h>
 #include <pe/core/MPI.h>
 #include <pe/core/Thresholds.h>
+#include <pe/core/lubrication/Params.h>
 #include <pe/math/Matrix3x3.h>
 #include <pe/math/RotationMatrix.h>
 #include <pe/util/Assert.h>
@@ -153,9 +154,21 @@ void CylinderBase::calcBoundingBox()
    //  dx = (1/2)*fabs( R_[3] )*length_ + fabs( R_[4] )*radius_ + fabs( R_[5] )*radius_
    //  dx = (1/2)*fabs( R_[6] )*length_ + fabs( R_[7] )*radius_ + fabs( R_[8] )*radius_
 
-   const real xlength( real(0.5)*fabs(R_[0])*length_ + ( fabs(R_[1]) + fabs(R_[2]) )*radius_ + contactThreshold );
-   const real ylength( real(0.5)*fabs(R_[3])*length_ + ( fabs(R_[4]) + fabs(R_[5]) )*radius_ + contactThreshold );
-   const real zlength( real(0.5)*fabs(R_[6])*length_ + ( fabs(R_[7]) + fabs(R_[8]) )*radius_ + contactThreshold );
+   // Sphere-cylinder lubrication (lubrication::getCylinderWallTerms(), off by default): as a
+   // plane's box, the cylinder's box is padded by the band of the largest registered sphere, so
+   // that the coarse detection finds every pair up to the end of its blend band (the sphere's own
+   // padding alone does not cover a blend fraction f > 0). Without the switch the box is the one
+   // of pe's native code, bit for bit.
+   const real lubPadding( ( lubrication::isEnabled() && lubrication::getCylinderWallTerms() )
+                          ? lubrication::aabbPadding( lubrication::getMaxSphereRadius() ) : real(0) );
+   real xlength( real(0.5)*fabs(R_[0])*length_ + ( fabs(R_[1]) + fabs(R_[2]) )*radius_ + contactThreshold );
+   real ylength( real(0.5)*fabs(R_[3])*length_ + ( fabs(R_[4]) + fabs(R_[5]) )*radius_ + contactThreshold );
+   real zlength( real(0.5)*fabs(R_[6])*length_ + ( fabs(R_[7]) + fabs(R_[8]) )*radius_ + contactThreshold );
+   if( lubPadding > real(0) ) {
+      xlength += lubPadding;
+      ylength += lubPadding;
+      zlength += lubPadding;
+   }
    aabb_[0] = gpos_[0] - xlength;
    aabb_[1] = gpos_[1] - ylength;
    aabb_[2] = gpos_[2] - zlength;
