@@ -476,8 +476,9 @@ is installed.
   that of lubrication off while an ordinary plane and a cylinder wall in the same world lubricate;
   friction 0.5, a sphere pressed by gravity and sliding: its velocity is kept exactly and the
   plane's load is normal only, an ordinary plane brakes it; the same after a handle replacement;
-  a purely normal impact with both orthogonal-projection models and both solvers: finite, stopped,
-  bit for bit that on an ordinary plane.
+  a purely normal impact with both orthogonal-projection models and both solvers: finite, stopped
+  to the relaxation's convergence (|v_z| below 1e-3 of the impact speed; 8e-5 measured), no
+  tangential velocity, bit for bit that on an ordinary plane.
 - One scalar mesh width for the whole world: exact only for a uniform mesh.
 
 ## Wall loads
@@ -1048,7 +1049,7 @@ All in `tests/interface/`, each scenario in its own process, label `coupling`
 | `pe-coupling-wall-load-cylband` | both edges of the blend band of a sphere-cylinder pair (bob and outer wall, f = 0.2 and 0.5, the wall created first): just inside the end of the ramp lubricated, just beyond it bit for bit as off; below the start bit for bit as a sharp band, above it different |
 | `pe-coupling-wall-load-cylsliding` | a rotating bob (R/a = 10, 1000) and a rotating outer wall drag a sphere at rest as a plane past which the sphere moves: the force and the torque about the sphere's centre (equal magnitude, the outer wall's opposite) against independent values of the deck (kroupa2016 and kroupaDeficit, both schemes, to 1e-6); none for a sphere moving with the surface |
 | `pe-coupling-wall-load-symmetry`, `-symkeep` | symmetry walls: no lubrication pair, frictionless hard contact, normal wall load only; ordinary walls in the same world unchanged; the attribute kept across a handle replacement, the record of a destroyed wall dropped when the attribute is set |
-| `pe-coupling-wall-load-opnormal`, `-plainopnormal` | a purely normal impact on a symmetry plane (friction 0.5) with both orthogonal-projection relaxation models, `HardContactAndFluid` and `HardContactSemiImplicitTimesteppingSolvers`: finite, the normal velocity stopped, no tangential velocity, bit for bit the impact on an ordinary plane |
+| `pe-coupling-wall-load-opnormal`, `-plainopnormal` | a purely normal impact on a symmetry plane (friction 0.5) with both orthogonal-projection relaxation models, `HardContactAndFluid` and `HardContactSemiImplicitTimesteppingSolvers`: finite, the normal velocity stopped to the relaxation's convergence (below 1e-3 of the impact speed), no tangential velocity, bit for bit the impact on an ordinary plane |
 | `pe-coupling-wall-load-nativefirst`, `-movable`, `-refuse` | the first native world step with the bob created first (pair found at the end of the band); a movable cylinder forms no pair; `wallLoad()` and `setSymmetryWall()` refused by `HardContactEulerLagrange` |
 | `pe-coupling-wall-load-planefirst-native`, `-planefirst-engine` | each in a fresh process: a plane created before the first sphere, f = 0.5, the pair just inside the end of the band: the first native world step misses it (bit for bit as off), the second finds it; the first `advance()` finds it |
 | `pe-coupling-wall-load-cpwrite`/`-cpread` | a plane, a rotating bob and a sphere with the cylinder terms: the restart continues the states and both wall loads bit for bit; no wall load after `readCheckpoint()` until `advance()` |

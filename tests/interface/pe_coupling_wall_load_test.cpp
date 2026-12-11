@@ -41,7 +41,8 @@
  *     dropped when the attribute is set.
  *   - opnormal / plainopnormal: a purely normal impact on a symmetry plane (positive material
  *     friction) with both orthogonal-projection relaxation models: finite, the normal velocity
- *     stopped, no tangential velocity (HardContactAndFluid / ...SemiImplicitTimesteppingSolvers).
+ *     stopped to the relaxation's convergence (below 1e-3 of the impact speed), no tangential
+ *     velocity (HardContactAndFluid / ...SemiImplicitTimesteppingSolvers).
  *   - nativefirst: the first native world step (no Engine::advance()) with a cylinder wall created
  *     first; planefirst-native / planefirst-engine (each in a fresh process): a plane created before
  *     the first sphere, the pair near the end of the blend band of f = 0.5: missed by the first
