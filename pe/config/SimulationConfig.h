@@ -341,6 +341,17 @@ public:
     void setGravity(const Vec3& value) { gravity_ = value; }
     real getLubricationHysteresisDelta() const { return lubricationHysteresisDelta_; }
     void setLubricationHysteresisDelta(real value) { lubricationHysteresisDelta_ = value; }
+    /*!\brief JSON key lubricationBlendFraction_: the blend half-width as a fraction f of the pair cutoff
+     *        (0: the absolute lubricationHysteresisDelta_; 0 <= f <= 0.5).
+     *
+     * Native runs with f > 0 and a plane created before the first (largest) sphere: the plane's
+     * detection box is padded by the band of the largest sphere radius registered when the box is
+     * computed, i.e. none at its creation, and again at the end of every pe step; the FIRST world
+     * step therefore misses a sphere-plane pair whose gap lies between 2 contactThreshold + h_cut and
+     * the end of the band contactThreshold + (1 + f) h_cut (from the second step on it is found).
+     * The coupling API (pe::coupling::Engine::advance()) recomputes the plane boxes before stepping
+     * and is not affected. See doc/technical-notes/coupling-api.md, "The outer blend band".
+     */
     real getLubricationBlendFraction() const { return lubricationBlendFraction_; }
     void setLubricationBlendFraction(real value) { lubricationBlendFraction_ = value; }
     real getContactHysteresisDelta() const { return contactHysteresisDelta_; }

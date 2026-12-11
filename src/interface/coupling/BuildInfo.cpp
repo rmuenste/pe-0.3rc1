@@ -96,6 +96,7 @@ BuildInfo buildInfo()
                                 info.realDigits <= std::numeric_limits<double>::digits;
    info.lubricationStage      = detail::HasLubricationStage<CS>::value;
    info.wallLoads             = detail::RecordsWallLoads<CS>::value;
+   info.symmetryWalls         = detail::HonoursSymmetryWalls<CS>::value;
    return info;
 }
 //*************************************************************************************************

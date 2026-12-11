@@ -99,6 +99,8 @@ struct BuildInfo
    bool        wallLoads;              //!< The solver records the impulses walls receive
                                        //!< (Engine::wallLoad(); HardContactAndFluid and
                                        //!< HardContactSemiImplicitTimesteppingSolvers).
+   bool        symmetryWalls;          //!< The solver honours symmetry walls: frictionless hard
+                                       //!< contacts (Engine::setSymmetryWall(); the same two).
 };
 //*************************************************************************************************
 

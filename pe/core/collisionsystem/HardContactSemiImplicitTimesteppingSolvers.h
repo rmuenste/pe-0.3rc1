@@ -184,6 +184,9 @@ public:
    static constexpr bool hasLubricationStage = true;
    //! The solver reports the impulses fixed bodies receive (pe/core/response/WallLoads.h).
    static constexpr bool recordsWallLoads = true;
+   //! The solver makes the hard contacts of a symmetry wall frictionless (the second part of the
+   //! attribute, pe/core/response/WallAttributes.h; the first, no lubrication pair, is the detection's).
+   static constexpr bool honoursSymmetryWalls = true;
 
    //! Body-force semantics, read by the coupling API (pe/interface/coupling/BuildInfo.h): the
    //! velocity prediction adds World gravity to every awake movable body; there is no buoyancy.
@@ -3261,9 +3264,14 @@ real CollisionSystem< C<CD,FD,BG,response::HardContactSemiImplicitTimesteppingSo
          // The contact is dynamic.
          real f( std::sqrt( fsq ) );
          p_cf[0] = ( f * mu_[i] + p_cf[0] ) / ( sq( mu_[i] ) + 1 );
-         real factor( mu_[i] * p_cf[0] / f );
-         p_cf[1] *= factor;
-         p_cf[2] *= factor;
+         // f == 0 (no tangential trial impulse, e.g. a purely normal impact on a frictionless
+         // contact, mu == 0, where the cone test above is 0 < 0): the tangential components are
+         // zero and stay zero; the factor would be 0/0
+         if( f > real(0) ) {
+            real factor( mu_[i] * p_cf[0] / f );
+            p_cf[1] *= factor;
+            p_cf[2] *= factor;
+         }
       }
 
       Vec3 p_wf( contactframe * p_cf );

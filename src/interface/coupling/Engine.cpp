@@ -337,6 +337,28 @@ inline void pruneCylinderWalls()
 
 
 //*************************************************************************************************
+/*!\brief Drops the symmetry-wall records (pe/core/response/WallAttributes.h) of bodies that are not
+ *        in pe's body storage (any more).
+ *
+ * pe's system ids are not reused while the process runs (except after a native reload, where
+ * Engine::acknowledgeWorldReload() drops every record), so the id identifies the body.
+ */
+inline void pruneSymmetryWalls()
+{
+   if( !wallattr::anySymmetry() )
+      return;
+   std::unordered_set<id_t> alive;
+   auto& storage( theCollisionSystem()->getBodyStorage() );
+   for( auto b=storage.begin(); b!=storage.end(); ++b )
+      alive.insert( b->getSystemID() );
+   for( const id_t id : wallattr::symmetryWalls() )
+      if( alive.count( id ) == 0 )
+         wallattr::setSymmetry( id, false );
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
 /*!\brief Whether a body is a wall: a plane, an inner cylinder or a registered cylinder wall.
  */
 inline bool isWallBody( ConstBodyID body )
@@ -2136,22 +2158,32 @@ bool Engine::isWall( BodyId id ) const
  * \return void
  * \exception std::invalid_argument No such local body, or the body is not a wall.
  * \exception std::logic_error Inside an exclusive section.
+ * \exception std::runtime_error Marking (symmetry true) with a constraint solver that does not
+ *            honour the attribute (BuildInfo::symmetryWalls; unmarking is always accepted).
  *
  * A symmetry wall stands for a symmetry plane of the surrounding fluid problem (a sphere there meets
  * its mirror image, which has no tangential or twisting resistance against it): (i) pe's lubrication
  * add-on creates no pair with it, whatever the model; (ii) its hard contacts are frictionless
- * whatever the materials' friction coefficients (the solvers with a lubrication stage; with other
- * solvers only (i) holds). Its hard contacts and its wall load stay. The attribute is not part of a
- * checkpoint: a restart that recreates the walls sets it again (as setWallRotation()); a native
- * reload (acknowledgeWorldReload()) drops it. Walls without it behave bit for bit as before.
+ * whatever the materials' friction coefficients. Only HardContactAndFluid and
+ * HardContactSemiImplicitTimesteppingSolvers honour (ii); with any other solver the call refuses to
+ * mark a wall. Its hard contacts and its wall load stay. The attribute is not part of a checkpoint:
+ * a restart that recreates the walls sets it again (as setWallRotation()); a native reload
+ * (acknowledgeWorldReload()) drops it. It is kept while the wall exists, also across the
+ * replacement of the Engine handle; the records of bodies that no longer exist are dropped whenever
+ * the attribute is set. Walls without it behave bit for bit as before.
  */
 void Engine::setSymmetryWall( BodyId wall, bool symmetry )
 {
    requireNoExclusiveSection( "setSymmetryWall" );
+   if( symmetry && !detail::HonoursSymmetryWalls<detail::ActiveCollisionSystem>::value )
+      throwNotImplemented( "setSymmetryWall", "a symmetry wall with the configured constraint solver "
+                           "(only HardContactAndFluid and HardContactSemiImplicitTimesteppingSolvers "
+                           "make the hard contacts of a symmetry wall frictionless)" );
    ConstBodyID body( impl_->findLocal( "setSymmetryWall", wall ) );
    if( !isWallBody( body ) )
       throw std::invalid_argument( where( "setSymmetryWall" ) + "body " + std::to_string( wall ) +
                                    " is not a wall" );
+   pruneSymmetryWalls();
    wallattr::setSymmetry( id_t( wall ), symmetry );
 }
 //*************************************************************************************************

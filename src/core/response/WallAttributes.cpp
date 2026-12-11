@@ -18,7 +18,7 @@ bool anySymmetryFlag = false;
 }  // namespace detail
 
 namespace {
-std::set<id_t>& symmetryWalls()
+std::set<id_t>& symmetryWallSet()
 {
    static std::set<id_t> walls;
    return walls;
@@ -27,19 +27,24 @@ std::set<id_t>& symmetryWalls()
 
 void setSymmetry( id_t body, bool on )
 {
-   if( on ) symmetryWalls().insert( body );
-   else     symmetryWalls().erase( body );
-   detail::anySymmetryFlag = !symmetryWalls().empty();
+   if( on ) symmetryWallSet().insert( body );
+   else     symmetryWallSet().erase( body );
+   detail::anySymmetryFlag = !symmetryWallSet().empty();
 }
 
 bool isSymmetry( id_t body )
 {
-   return detail::anySymmetryFlag && symmetryWalls().count( body ) != 0;
+   return detail::anySymmetryFlag && symmetryWallSet().count( body ) != 0;
+}
+
+std::vector<id_t> symmetryWalls()
+{
+   return std::vector<id_t>( symmetryWallSet().begin(), symmetryWallSet().end() );
 }
 
 void clear()
 {
-   symmetryWalls().clear();
+   symmetryWallSet().clear();
    detail::anySymmetryFlag = false;
 }
 

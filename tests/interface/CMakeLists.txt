@@ -810,8 +810,8 @@ set_tests_properties(pe-contact-friction-coefficient PROPERTIES
 # platform are woken and carried. pe_surface_velocity_test: RigidBody::setRelSurfaceVel() belts
 # (box, rotated, plane, union, ceiling) carry what lies on them, no effect on the normal
 # direction, checkpoint round trip. Each source is linked against the configured library and the
-# two solver variants, so every hard-contact pipeline runs it. 77 = configured system without the
-# feature (skipped). Serial, no MPI.
+# two solver variants, so every hard-contact pipeline runs it, each case in its own working
+# directory. 77 = configured system without the feature (skipped). Serial, no MPI.
 foreach(kinematic_test kinematic_body surface_velocity)
   string(REPLACE "_" "-" kinematic_test_name ${kinematic_test})
   foreach(variant "" "_fluid" "_plain")
@@ -825,9 +825,13 @@ foreach(kinematic_test kinematic_body surface_velocity)
     string(REPLACE "_" "-" variant_name "${variant}")
     add_executable(pe_${kinematic_test}${variant}_test pe_${kinematic_test}_test.cpp)
     target_link_libraries(pe_${kinematic_test}${variant}_test PRIVATE ${kinematic_lib})
+    # own working directory per case: the three surface-velocity cases write the same checkpoint
+    # directory ./_ckpt_surface_velocity_test, and ctest -j runs them side by side
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${kinematic_test}${variant})
     add_test(
       NAME pe-${kinematic_test_name}${variant_name}
       COMMAND pe_${kinematic_test}${variant}_test
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${kinematic_test}${variant}
     )
     set_tests_properties(pe-${kinematic_test_name}${variant_name} PROPERTIES
       LABELS "unit;serial;rigidbody"
@@ -1327,7 +1331,9 @@ if(NOT PE_USE_MPI)
   if(PE_USE_JSON)
     target_compile_definitions(pe_coupling_wall_load_test PRIVATE PE_COUPLING_TEST_NATIVE=1)
   endif()
-  foreach(mode weight angmom lubplane cylformula cyltangential cylband cylfirst cylsliding symmetry nativefirst movable)
+  # (planefirst-native and planefirst-engine need a fresh process each: no sphere radius registered yet)
+  foreach(mode weight angmom lubplane cylformula cyltangential cylband cylfirst cylsliding symmetry symkeep opnormal
+          nativefirst planefirst-native planefirst-engine movable)
     add_test(NAME pe-coupling-wall-load-${mode} COMMAND pe_coupling_wall_load_test ${mode})
     set_tests_properties(pe-coupling-wall-load-${mode} PROPERTIES
       LABELS "integration;serial;interface;coupling;lubrication")
@@ -1335,7 +1341,10 @@ if(NOT PE_USE_MPI)
   add_executable(pe_coupling_wall_load_plain_test pe_coupling_wall_load_test.cpp)
   target_link_libraries(pe_coupling_wall_load_plain_test PRIVATE pe_static_lubstage_plain)
   add_test(NAME pe-coupling-wall-load-plainweight COMMAND pe_coupling_wall_load_plain_test plainweight)
-  # a build whose solver records no wall impulses: wallLoad() refuses
+  add_test(NAME pe-coupling-wall-load-plainopnormal COMMAND pe_coupling_wall_load_plain_test plainopnormal)
+  set_tests_properties(pe-coupling-wall-load-plainopnormal PROPERTIES LABELS "integration;serial;interface;coupling")
+  # a build whose solver records no wall impulses and keeps the material friction: wallLoad() and
+  # setSymmetryWall() refuse
   add_executable(pe_coupling_wall_load_default_test pe_coupling_wall_load_test.cpp)
   target_link_libraries(pe_coupling_wall_load_default_test PRIVATE pe_static)
   add_test(NAME pe-coupling-wall-load-refuse COMMAND pe_coupling_wall_load_default_test refuse)

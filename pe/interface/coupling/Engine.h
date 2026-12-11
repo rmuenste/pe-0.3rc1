@@ -77,8 +77,9 @@
  * \ingroup coupling
  *
  * The functions and types this adds (Engine::wallLoad(), WallLoad, Engine::setSymmetryWall(),
- * Engine::isSymmetryWall(), LubricationConfig::cylinderWallTerms, BuildInfo::wallLoads) are not
- * present in older pe versions with the coupling API; a client that needs them tests this macro.
+ * Engine::isSymmetryWall(), LubricationConfig::cylinderWallTerms, BuildInfo::wallLoads,
+ * BuildInfo::symmetryWalls) are not present in older pe versions with the coupling API; a client
+ * that needs them tests this macro.
  */
 #define PE_COUPLING_WALL_LOADS 1
 //*************************************************************************************************

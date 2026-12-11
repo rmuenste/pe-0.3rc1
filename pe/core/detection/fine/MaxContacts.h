@@ -202,7 +202,7 @@ inline void addCylinderLubricationContact( SphereID s, CylinderT c, bool concave
    if( !lubrication::isEnabled() || !lubrication::getCylinderWallTerms() )
       return;
    // a wall model: fixed cylinders only; no lubrication with a symmetry wall
-   if( !c->isFixed() || wallattr::isSymmetry( c->getSystemID() ) )
+   if( !c->isFixed() || ( wallattr::anySymmetry() && wallattr::isSymmetry( c->getSystemID() ) ) )
       return;
    const real a( s->getRadius() );
    const real R( c->getRadius() );
@@ -2303,7 +2303,7 @@ inline void MaxContacts::collideSpherePlane( SphereID s, PlaneID p, CC& contacts
    }
 
    // a symmetry wall (pe/core/response/WallAttributes.h) has no lubrication pair
-   if( lubWeight > real(0) && !wallattr::isSymmetry( p->getSystemID() ) ) {
+   if( lubWeight > real(0) && !( wallattr::anySymmetry() && wallattr::isSymmetry( p->getSystemID() ) ) ) {
       const Vec3 gPos( s->getPosition() - ( s->getRadius() + dist ) * p->getNormal() );
       contacts.addLubricationContact( s, p, gPos, p->getNormal(), dist, lubWeight );
    }

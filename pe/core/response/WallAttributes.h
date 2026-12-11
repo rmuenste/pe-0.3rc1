@@ -9,8 +9,13 @@
  *  (the solvers with a lubrication stage use a zero friction coefficient for every contact with it,
  *  whatever the materials say). Everything else of the wall stays: its hard contacts, its wall load.
  *
+ *  Part (ii) is implemented by the solvers that declare honoursSymmetryWalls
+ *  (HardContactAndFluid, HardContactSemiImplicitTimesteppingSolvers); the coupling API refuses to
+ *  mark a wall with any other solver.
+ *
  *  The attribute is set through the coupling API (pe::coupling::Engine::setSymmetryWall()); it is
- *  process-global state keyed by the wall's system id, not part of any checkpoint.
+ *  process-global state keyed by the wall's system id, not part of any checkpoint. The hot paths
+ *  test anySymmetry() inline before the lookup isSymmetry().
  */
 //=================================================================================================
 
@@ -18,6 +23,8 @@
 #define _PE_CORE_RESPONSE_WALLATTRIBUTES_H_
 
 #include <pe/util/Types.h>
+
+#include <vector>
 
 namespace pe {
 
@@ -35,6 +42,9 @@ void setSymmetry( id_t body, bool on );
 
 //! True if the body with the given system id is a symmetry wall.
 bool isSymmetry( id_t body );
+
+//! The system ids of all bodies that carry the attribute (ascending).
+std::vector<id_t> symmetryWalls();
 
 //! Removes every attribute.
 void clear();

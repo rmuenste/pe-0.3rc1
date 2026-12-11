@@ -345,6 +345,24 @@ struct RecordsWallLoads< CS, std::void_t<decltype( CS::recordsWallLoads )> >
 
 
 //*************************************************************************************************
+/*!\brief Whether a collision system type makes the hard contacts of a symmetry wall frictionless
+ *        (the explicit opt-in static constexpr bool honoursSymmetryWalls; Engine::setSymmetryWall()
+ *        refuses without it).
+ *
+ * A flag of its own rather than recordsWallLoads: the two are different properties of a solver
+ * (reporting impulses, reading the friction of a contact), which only happen to be held by the
+ * same two solvers today.
+ */
+template< typename CS, typename = void >
+struct HonoursSymmetryWalls : std::false_type {};
+
+template< typename CS >
+struct HonoursSymmetryWalls< CS, std::void_t<decltype( CS::honoursSymmetryWalls )> >
+   : std::integral_constant<bool, CS::honoursSymmetryWalls> {};
+//*************************************************************************************************
+
+
+//*************************************************************************************************
 /*!\brief Returns whether a collision system type supports a world setting.
  *
  * \param setting The setting.
