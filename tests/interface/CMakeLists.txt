@@ -1340,15 +1340,24 @@ if(NOT PE_USE_MPI)
   endforeach()
   add_executable(pe_coupling_wall_load_plain_test pe_coupling_wall_load_test.cpp)
   target_link_libraries(pe_coupling_wall_load_plain_test PRIVATE pe_static_lubstage_plain)
+  # the orthogonal-projection cases (opnormal, plainopnormal) need the relaxation models of the two
+  # lubrication-stage solvers: compiled into these two targets only
+  target_compile_definitions(pe_coupling_wall_load_test PRIVATE PE_COUPLING_TEST_OP=1)
+  target_compile_definitions(pe_coupling_wall_load_plain_test PRIVATE PE_COUPLING_TEST_OP=1)
   add_test(NAME pe-coupling-wall-load-plainweight COMMAND pe_coupling_wall_load_plain_test plainweight)
   add_test(NAME pe-coupling-wall-load-plainopnormal COMMAND pe_coupling_wall_load_plain_test plainopnormal)
   set_tests_properties(pe-coupling-wall-load-plainopnormal PROPERTIES LABELS "integration;serial;interface;coupling")
-  # a build whose solver records no wall impulses and keeps the material friction: wallLoad() and
-  # setSymmetryWall() refuse
-  add_executable(pe_coupling_wall_load_default_test pe_coupling_wall_load_test.cpp)
-  target_link_libraries(pe_coupling_wall_load_default_test PRIVATE pe_static)
-  add_test(NAME pe-coupling-wall-load-refuse COMMAND pe_coupling_wall_load_default_test refuse)
-  set_tests_properties(pe-coupling-wall-load-refuse PROPERTIES LABELS "integration;serial;interface;coupling")
+  # a build whose configured solver records no wall impulses and keeps the material friction (pe's
+  # default HardContactEulerLagrange, or any solver other than the two lubrication-stage ones):
+  # wallLoad() and setSymmetryWall() refuse. Not registered when the configured solver is one of the
+  # two, which honour both.
+  if(NOT coupling_default_solver STREQUAL "pe::response::HardContactAndFluid" AND
+     NOT coupling_default_solver STREQUAL "pe::response::HardContactSemiImplicitTimesteppingSolvers")
+    add_executable(pe_coupling_wall_load_default_test pe_coupling_wall_load_test.cpp)
+    target_link_libraries(pe_coupling_wall_load_default_test PRIVATE pe_static)
+    add_test(NAME pe-coupling-wall-load-refuse COMMAND pe_coupling_wall_load_default_test refuse)
+    set_tests_properties(pe-coupling-wall-load-refuse PROPERTIES LABELS "integration;serial;interface;coupling")
+  endif()
   set_tests_properties(pe-coupling-wall-load-plainweight PROPERTIES
     LABELS "integration;serial;interface;coupling")
   set(coupling_wl_cp ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_wall_load.cp)

@@ -39,15 +39,20 @@
  *   - symmetry: symmetry walls (no lubrication pair, frictionless hard contacts); symkeep: the
  *     attribute kept across the replacement of the Engine handle, the records of destroyed walls
  *     dropped when the attribute is set.
- *   - opnormal / plainopnormal: a purely normal impact on a symmetry plane (positive material
- *     friction) with both orthogonal-projection relaxation models: finite, the normal velocity
- *     stopped to the relaxation's convergence (below 1e-3 of the impact speed), no tangential
- *     velocity (HardContactAndFluid / ...SemiImplicitTimesteppingSolvers).
+ *   - opnormal / plainopnormal (HardContactAndFluid / ...SemiImplicitTimesteppingSolvers; compiled
+ *     with PE_COUPLING_TEST_OP into these two targets only), both orthogonal-projection relaxation
+ *     models: a purely normal impact on a symmetry plane (positive material friction): finite, the
+ *     normal velocity stopped to the relaxation's convergence (below 1e-3 of the impact speed), no
+ *     tangential velocity; a sphere touching the plane and leaving it (purely normal, and sliding
+ *     and spinning), on a symmetry plane and on a plane of friction 0: its velocity and spin kept
+ *     exactly, no wall load (the frictionless contact gets no tensile impulse).
  *   - nativefirst: the first native world step (no Engine::advance()) with a cylinder wall created
- *     first; planefirst-native / planefirst-engine (each in a fresh process): a plane created before
- *     the first sphere, the pair near the end of the blend band of f = 0.5: missed by the first
- *     native step, found from the second on; found by the first Engine::advance().
- *   - refuse (a build with HardContactEulerLagrange): wallLoad() and setSymmetryWall() refuse.
+ *     first; planefirst-native / planefirst-engine (each in a fresh process): a plane z = 0 created
+ *     before the first sphere, the pair near the end of the blend band of f = 0.5: missed by the
+ *     first native step, found from the second on; found by the first Engine::advance(); the plane's
+ *     box stays bounded (the contact threshold at creation, padded after the first step).
+ *   - refuse (a build whose configured solver honours neither wall loads nor symmetry walls, e.g.
+ *     pe's default HardContactEulerLagrange): wallLoad() and setSymmetryWall() refuse.
  */
 //=================================================================================================
 
@@ -873,14 +878,22 @@ static void symkeep()
 
 
 //*************************************************************************************************
-/*!\brief A purely normal impact on a symmetry plane (positive material friction) with the
- *        orthogonal-projection relaxation models: the frictionless contact's 0/0 of the dynamic branch.
+#if PE_COUPLING_TEST_OP
+/*!\brief A sphere touching a plane (gap 0) with pe's orthogonal-projection relaxation models: the
+ *        frictionless contact (mu == 0) of a symmetry plane or of a material with friction 0.
  *
- * The first sweep's trial impulse is purely normal (tangential components exactly zero) and positive;
- * with mu = 0 the cone test 0 < 0 fails and the dynamic branch must not divide by the zero tangential
- * magnitude. The result equals that of an ordinary plane (friction 0.5: the static branch) bit for bit.
+ * Incoming (v_z = -1): the first sweep's trial impulse is purely normal (tangential components
+ * exactly zero) and positive; with mu = 0 the cone test 0 < 0 fails and the dynamic branch must not
+ * divide by the zero tangential magnitude. The result equals that of an ordinary plane (friction
+ * 0.5: the static branch) bit for bit.
+ * Separating (v_z = +1, without and with tangential motion and spin): the trial impulse is tensile;
+ * the frictionless cone is the half-line p_n >= 0, so the projection is zero: the sphere leaves with
+ * its velocity unchanged and the wall takes no load (pe's dual-cone test divides by mu^2 = 0 and
+ * never holds; before, the dynamic branch kept the tensile impulse).
+ * Returns the hexfloat state and wall load; \a st and \a l receive them.
  */
-static std::string normalImpact( bool sym, bool approximate )
+static std::string opImpact( bool sym, double friction, const pc::Vec3d& v0, const pc::Vec3d& w0, bool approximate,
+                             pc::BodyState& st, pc::WallLoad& l )
 {
    std::string out;
    {
@@ -890,34 +903,16 @@ static std::string normalImpact( bool sym, bool approximate )
       pe::theCollisionSystem()->setRelaxationModel( approximate
          ? CollisionSystemType::ApproximateInelasticCoulombContactByOrthogonalProjections
          : CollisionSystemType::InelasticCoulombContactByOrthogonalProjections );
-      const pc::MaterialId mat( engine.createMaterial( uniqueName( "wlOp" ), 1000.0, 0.0, 0.5, 0.5 ) );
+      const pc::MaterialId mat( engine.createMaterial( uniqueName( "wlOp" ), 1000.0, 0.0, friction, friction ) );
       const pc::BodyId plane( engine.createPlane( zAxis, 0.0, mat ) );
       if( sym )
          engine.setSymmetryWall( plane );
       const pc::BodyId s( engine.createSphere( pc::Vec3d{ { 0.0, 0.0, 0.05 } }, 0.05, mat ) );
-      engine.setKinematicState( s, pc::KinematicState{ engine.state( s ).position, unit,
-                                                       pc::Vec3d{ { 0.0, 0.0, -1.0 } }, zero } );
+      engine.setKinematicState( s, pc::KinematicState{ engine.state( s ).position, unit, v0, w0 } );
       engine.advance( 1.0e-3 );
-      const pc::BodyState st( engine.state( s ) );
-      const pc::WallLoad l( engine.wallLoad( plane ) );
-      bool finite( true );
-      for( int k=0; k<3; ++k )
-         finite = finite && std::isfinite( st.position[k] ) && std::isfinite( st.linearVelocity[k] ) &&
-                  std::isfinite( st.angularVelocity[k] ) && std::isfinite( l.force[k] ) && std::isfinite( l.torque[k] );
-      const std::string tag( std::string( sym ? "symmetry plane" : "ordinary plane" ) + ", " +
-                             ( approximate ? "ApproximateInelasticCoulombContactByOrthogonalProjections"
-                                           : "InelasticCoulombContactByOrthogonalProjections" ) );
-      std::printf( "pe_coupling_wall_load_test opnormal: %s: v %g %g %g, w %g %g %g, wall force %g %g %g\n", tag.c_str(),
-                   st.linearVelocity[0], st.linearVelocity[1], st.linearVelocity[2], st.angularVelocity[0],
-                   st.angularVelocity[1], st.angularVelocity[2], l.force[0], l.force[1], l.force[2] );
-      expect( finite, tag + ": a purely normal impact gives a finite state and wall load" );
-      // (the iterative relaxation stops at its convergence threshold: |v_z| about 8e-5 of the impact speed 1)
-      expect( std::fabs( st.linearVelocity[2] ) < 1e-3, tag + ": the normal velocity is stopped (to the relaxation's "
-              "convergence, 1e-3 of the impact speed)" );
-      expect( st.linearVelocity[0] == 0.0 && st.linearVelocity[1] == 0.0 && st.angularVelocity[0] == 0.0 &&
-              st.angularVelocity[1] == 0.0 && st.angularVelocity[2] == 0.0 && l.force[0] == 0.0 && l.force[1] == 0.0,
-              tag + ": no tangential velocity, spin or tangential wall load" );
-      out = hex( st.position ) + hex( st.linearVelocity ) + hex( st.angularVelocity ) + hex( l.force );
+      st = engine.state( s );
+      l = engine.wallLoad( plane );
+      out = hex( st.position ) + hex( st.linearVelocity ) + hex( st.angularVelocity ) + hex( l.force ) + hex( l.torque );
       // back to the solver's default for the next case
       pe::theCollisionSystem()->setRelaxationModel( CollisionSystemType::ApproximateInelasticCoulombContactByDecoupling );
    }
@@ -925,14 +920,87 @@ static std::string normalImpact( bool sym, bool approximate )
    return out;
 }
 
+static std::string opTag( bool sym, double friction, bool approximate )
+{
+   return std::string( sym ? "symmetry plane (friction 0.5)" : ( friction == 0.0 ? "ordinary plane, friction 0"
+                                                                                 : "ordinary plane, friction 0.5" ) ) +
+          ", " + ( approximate ? "ApproximateInelasticCoulombContactByOrthogonalProjections"
+                               : "InelasticCoulombContactByOrthogonalProjections" );
+}
+
+static bool finiteState( const pc::BodyState& st, const pc::WallLoad& l )
+{
+   bool finite( true );
+   for( int k=0; k<3; ++k )
+      finite = finite && std::isfinite( st.position[k] ) && std::isfinite( st.linearVelocity[k] ) &&
+               std::isfinite( st.angularVelocity[k] ) && std::isfinite( l.force[k] ) && std::isfinite( l.torque[k] );
+   return finite;
+}
+
+//! The incoming normal impact (v_z = -1).
+static std::string normalImpact( bool sym, bool approximate )
+{
+   pc::BodyState st;
+   pc::WallLoad l;
+   const std::string out( opImpact( sym, 0.5, pc::Vec3d{ { 0.0, 0.0, -1.0 } }, zero, approximate, st, l ) );
+   const std::string tag( opTag( sym, 0.5, approximate ) );
+   std::printf( "pe_coupling_wall_load_test opnormal: incoming, %s: v %g %g %g, w %g %g %g, wall force %g %g %g\n",
+                tag.c_str(), st.linearVelocity[0], st.linearVelocity[1], st.linearVelocity[2], st.angularVelocity[0],
+                st.angularVelocity[1], st.angularVelocity[2], l.force[0], l.force[1], l.force[2] );
+   expect( finiteState( st, l ), tag + ": a purely normal impact gives a finite state and wall load" );
+   // (the iterative relaxation stops at its convergence threshold: |v_z| about 8e-5 of the impact speed 1)
+   expect( std::fabs( st.linearVelocity[2] ) < 1e-3, tag + ": the normal velocity is stopped (to the relaxation's "
+           "convergence, 1e-3 of the impact speed)" );
+   expect( st.linearVelocity[0] == 0.0 && st.linearVelocity[1] == 0.0 && st.angularVelocity[0] == 0.0 &&
+           st.angularVelocity[1] == 0.0 && st.angularVelocity[2] == 0.0 && l.force[0] == 0.0 && l.force[1] == 0.0,
+           tag + ": no tangential velocity, spin or tangential wall load" );
+   return out;
+}
+
+//! A sphere touching the plane and leaving it with \a v0, \a w0 (frictionless: a symmetry plane, or friction 0).
+static std::string separating( bool sym, const pc::Vec3d& v0, const pc::Vec3d& w0, bool approximate, const char* what )
+{
+   const double friction( sym ? 0.5 : 0.0 );
+   pc::BodyState st;
+   pc::WallLoad l;
+   const std::string out( opImpact( sym, friction, v0, w0, approximate, st, l ) );
+   const std::string tag( std::string( what ) + ", " + opTag( sym, friction, approximate ) );
+   std::printf( "pe_coupling_wall_load_test opnormal: %s: v %.17g %.17g %.17g, w %g %g %g, wall force %g %g %g, "
+                "torque %g %g %g\n", tag.c_str(), st.linearVelocity[0], st.linearVelocity[1], st.linearVelocity[2],
+                st.angularVelocity[0], st.angularVelocity[1], st.angularVelocity[2], l.force[0], l.force[1], l.force[2],
+                l.torque[0], l.torque[1], l.torque[2] );
+   expect( l.available && finiteState( st, l ), tag + ": finite, the wall load available" );
+   bool kept( true ), unloaded( true );
+   for( int k=0; k<3; ++k ) {
+      kept = kept && st.linearVelocity[k] == v0[k] && st.angularVelocity[k] == w0[k];
+      unloaded = unloaded && l.force[k] == 0.0 && l.torque[k] == 0.0 && l.contactForce[k] == 0.0 &&
+                 l.contactTorque[k] == 0.0;
+   }
+   expect( kept, tag + ": the separating sphere keeps its velocity and spin exactly (no tensile impulse)" );
+   expect( unloaded, tag + ": the wall takes no load" );
+   return out;
+}
+
 static void opnormal( const char* solver )
 {
+   const pc::Vec3d up{ { 0.0, 0.0, 1.0 } }, slideUp{ { 0.3, -0.2, 1.0 } }, spin{ { 0.4, 0.7, 0.5 } };
    for( const bool approximate : { true, false } ) {
+      const std::string mode( std::string( solver ) + ( approximate ? ", approximate" : ", exact" ) +
+                              " orthogonal projections: " );
       const std::string sym( normalImpact( true, approximate ) ), ordinary( normalImpact( false, approximate ) );
-      expect( sym == ordinary, std::string( solver ) + ( approximate ? ", approximate" : ", exact" ) + " orthogonal "
-              "projections: the normal impact on the symmetry plane equals that on an ordinary plane bit for bit" );
+      expect( sym == ordinary, mode + "the normal impact on the symmetry plane equals that on an ordinary plane bit "
+              "for bit" );
+      const std::string symUp( separating( true, up, zero, approximate, "separating" ) );
+      const std::string zeroUp( separating( false, up, zero, approximate, "separating" ) );
+      expect( symUp == zeroUp, mode + "a sphere leaving the symmetry plane equals one leaving a plane of friction 0 bit "
+              "for bit" );
+      const std::string symSlide( separating( true, slideUp, spin, approximate, "separating, sliding and spinning" ) );
+      const std::string zeroSlide( separating( false, slideUp, spin, approximate, "separating, sliding and spinning" ) );
+      expect( symSlide == zeroSlide, mode + "a sliding, spinning sphere leaving the symmetry plane equals one leaving a "
+              "plane of friction 0 bit for bit" );
    }
 }
+#endif
 //*************************************************************************************************
 
 
@@ -988,14 +1056,27 @@ static void nativefirst()
    expect( outL == outO, "native first step, bob created first: just beyond the end of the ramp bit for bit as off" );
 }
 
-//! A fresh process (no sphere radius registered yet), a plane created before the first sphere, f = 0.5 (a = 0.5,
+//! The upper z bound of the (only) plane's detection box.
+static double planeBoxTop()
+{
+   for( pe::World::Iterator b = pe::theWorld()->begin(); b != pe::theWorld()->end(); ++b )
+      if( b->getType() == pe::planeType )
+         return b->getAABB()[5];
+   return std::nan( "" );
+}
+
+//! A fresh process (no sphere radius registered yet), a plane z = 0 created before the first sphere, f = 0.5 (a = 0.5,
 //! h_cut = 0.25), the sphere just inside the end of the ramp (gap 0.375): native world steps (\a native) or
-//! Engine::advance(); the velocities after the first and the second step, lubrication on and off.
+//! Engine::advance(); the velocities after the first and the second step, lubrication on and off. A +z plane: its
+//! orientation is the unit quaternion, so the normal rebuilt from it after a step is (0, 0, 1) exactly and the box
+//! stays bounded (a +x plane's rebuilt normal can get a round-off z component, and PlaneBase::calcBoundingBox() then
+//! makes the box unbounded, which would find the pair without any padding). The box's upper bound is asserted finite.
 static void planefirst( bool native )
 {
    const double a( 0.5 ), h( 0.25 ), f( 0.5 ), gap( pe::contactThreshold + ( 1.0 + f ) * h - 1e-4 * f * h );
    expect( pe::lubrication::getMaxSphereRadius() == 0.0, "a fresh process: no sphere radius registered yet" );
    std::vector<std::string> on, off;
+   std::vector<double> box;   // the plane's box top of the lubrication-on run: at creation and after each step
    for( const bool lub : { true, false } ) {   // lubrication on first: its plane is created before any sphere exists
       {
          std::unique_ptr<pc::Engine> handle( new pc::Engine() );
@@ -1009,23 +1090,32 @@ static void planefirst( bool native )
          engine.configureLubrication( config );
          engine.setGravity( zero );
          const pc::MaterialId mat( engine.createMaterial( uniqueName( "wlPlaneFirst" ), 1000.0, 0.0, 0.1, 0.1 ) );
-         engine.createPlane( pc::Vec3d{ { 1.0, 0.0, 0.0 } }, 0.0, mat );
-         const pc::BodyId sphere( engine.createSphere( pc::Vec3d{ { a + gap, 0.0, 0.0 } }, a, mat ) );
+         engine.createPlane( zAxis, 0.0, mat );
+         if( lub )
+            box.push_back( planeBoxTop() );
+         const pc::BodyId sphere( engine.createSphere( pc::Vec3d{ { 0.0, 0.0, a + gap } }, a, mat ) );
          engine.setKinematicState( sphere, pc::KinematicState{ engine.state( sphere ).position, unit,
-                                                               pc::Vec3d{ { -1.0e-6, 0.0, 0.0 } }, zero } );
+                                                               pc::Vec3d{ { 0.0, 0.0, -1.0e-6 } }, zero } );
          for( int i=0; i<2; ++i ) {
             if( native )
                pe::theWorld()->simulationStep( 1.0e-3 );   // a native world step: no Engine::advance()
             else
                engine.advance( 1.0e-3 );
             ( lub ? on : off ).push_back( hex( engine.state( sphere ).linearVelocity ) );
+            if( lub )
+               box.push_back( planeBoxTop() );
          }
       }
       pe::theWorld()->clear();
    }
    std::printf( "pe_coupling_wall_load_test planefirst-%s: a plane created before the first sphere, the pair just inside "
-                "the end of the ramp of f = 0.5: first step %s, second step %s\n", native ? "native" : "engine",
-                on[0] != off[0] ? "found" : "missed", on[1] != off[1] ? "found" : "missed" );
+                "the end of the ramp of f = 0.5: first step %s, second step %s; the plane's box top %g at creation, "
+                "%g and %g after the steps\n", native ? "native" : "engine", on[0] != off[0] ? "found" : "missed",
+                on[1] != off[1] ? "found" : "missed", box[0], box[1], box[2] );
+   expect( box.size() == 3 && std::isfinite( box[0] ) && std::isfinite( box[1] ) && std::isfinite( box[2] ),
+           "the plane's box stays bounded (the pair is found through the padding, not through an unbounded box)" );
+   expect( box[0] == pe::contactThreshold && box[1] > box[0] && box[2] == box[1], "the plane's box: the contact "
+           "threshold only at its creation (no sphere registered), padded from the end of the first step on" );
    if( native ) {
       // pe's accepted native behaviour: the plane's box is computed at its creation (no sphere registered: no film
       // padding) and again at the end of every pe step (with the sphere's radius)
@@ -1234,12 +1324,14 @@ int main( int argc, char** argv )
    else if( mode == "symkeep" ) {
       symkeep();
    }
+#if PE_COUPLING_TEST_OP
    else if( mode == "opnormal" ) {
       opnormal( "HardContactAndFluid" );
    }
    else if( mode == "plainopnormal" ) {
       opnormal( "HardContactSemiImplicitTimesteppingSolvers" );
    }
+#endif
    else if( mode == "movable" ) {
       double box( 0.0 );
       expect( movableStep( true, &box ) == movableStep( false ), "a movable cylinder forms no sphere-cylinder pair (bit "

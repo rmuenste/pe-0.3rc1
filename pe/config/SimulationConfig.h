@@ -344,13 +344,19 @@ public:
     /*!\brief JSON key lubricationBlendFraction_: the blend half-width as a fraction f of the pair cutoff
      *        (0: the absolute lubricationHysteresisDelta_; 0 <= f <= 0.5).
      *
-     * Native runs with f > 0 and a plane created before the first (largest) sphere: the plane's
-     * detection box is padded by the band of the largest sphere radius registered when the box is
-     * computed, i.e. none at its creation, and again at the end of every pe step; the FIRST world
-     * step therefore misses a sphere-plane pair whose gap lies between 2 contactThreshold + h_cut and
-     * the end of the band contactThreshold + (1 + f) h_cut (from the second step on it is found).
-     * The coupling API (pe::coupling::Engine::advance()) recomputes the plane boxes before stepping
-     * and is not affected. See doc/technical-notes/coupling-api.md, "The outer blend band".
+     * Native runs and planes: a plane's detection box is padded by aabbPadding() of the largest
+     * sphere radius registered when the box was last computed (at its creation and at the end of
+     * every pe step). An axis-aligned plane can miss a sphere-plane pair while its cached padding
+     * plus the sphere's is short of the end of the pair's band, contactThreshold + h_cut + b, until
+     * its box is refreshed. The tested case: the radius-scaled cutoff, a plane created before any
+     * sphere (no film padding of its own), f > 0: the FIRST world step misses the gaps between
+     * 2 contactThreshold + h_cut and contactThreshold + (1 + f) h_cut, the second finds the pair.
+     * Not affected: a plane created after a large enough sphere, pe's absolute cutoff (cutoffFactor
+     * 0: the absolute padding from the creation on), a plane not along an axis (unbounded box; e.g.
+     * also a plane x = 0 after its first step, whose normal rebuilt from its quaternion gets a
+     * round-off z component). The coupling API (pe::coupling::Engine::advance()) recomputes the plane boxes
+     * before stepping and is not affected. See doc/technical-notes/coupling-api.md, "The outer blend
+     * band".
      */
     real getLubricationBlendFraction() const { return lubricationBlendFraction_; }
     void setLubricationBlendFraction(real value) { lubricationBlendFraction_ = value; }

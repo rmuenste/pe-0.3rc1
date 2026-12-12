@@ -3241,7 +3241,15 @@ real CollisionSystem< C<CD,FD,BG,response::HardContactAndFluid> >::relaxInelasti
       // Project.
       real flimit( mu_[i] * p_cf[0] );
       real fsq( p_cf[1] * p_cf[1] + p_cf[2] * p_cf[2] );
-      if( p_cf[0] > 0 && fsq < flimit * flimit ) {
+      if( mu_[i] == real(0) && p_cf[0] < real(0) ) {
+         // A frictionless contact (mu == 0, e.g. at a symmetry wall) whose trial impulse separates:
+         // the cone degenerates to the half-line {(p_n, 0, 0) : p_n >= 0}, the projection is zero.
+         // (The dual-cone test below divides by mu^2 = 0, p_n / 0 = -inf, and never holds; the
+         // dynamic branch would keep the tensile p_n. For mu == 0 and p_n >= 0 that branch already
+         // gives the half-line's (p_n, 0, 0). Results with mu > 0 do not pass here.)
+         p_cf = Vec3();
+      }
+      else if( p_cf[0] > 0 && fsq < flimit * flimit ) {
          // Unconstrained minimum is in cone leading to a static contact and no projection
          // is necessary.
       }
