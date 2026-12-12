@@ -810,8 +810,8 @@ set_tests_properties(pe-contact-friction-coefficient PROPERTIES
 # platform are woken and carried. pe_surface_velocity_test: RigidBody::setRelSurfaceVel() belts
 # (box, rotated, plane, union, ceiling) carry what lies on them, no effect on the normal
 # direction, checkpoint round trip. Each source is linked against the configured library and the
-# two solver variants, so every hard-contact pipeline runs it. 77 = configured system without the
-# feature (skipped). Serial, no MPI.
+# two solver variants, so every hard-contact pipeline runs it, each case in its own working
+# directory. 77 = configured system without the feature (skipped). Serial, no MPI.
 foreach(kinematic_test kinematic_body surface_velocity)
   string(REPLACE "_" "-" kinematic_test_name ${kinematic_test})
   foreach(variant "" "_fluid" "_plain")
@@ -825,9 +825,13 @@ foreach(kinematic_test kinematic_body surface_velocity)
     string(REPLACE "_" "-" variant_name "${variant}")
     add_executable(pe_${kinematic_test}${variant}_test pe_${kinematic_test}_test.cpp)
     target_link_libraries(pe_${kinematic_test}${variant}_test PRIVATE ${kinematic_lib})
+    # own working directory per case: the three surface-velocity cases write the same checkpoint
+    # directory ./_ckpt_surface_velocity_test, and ctest -j runs them side by side
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${kinematic_test}${variant})
     add_test(
       NAME pe-${kinematic_test_name}${variant_name}
       COMMAND pe_${kinematic_test}${variant}_test
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${kinematic_test}${variant}
     )
     set_tests_properties(pe-${kinematic_test_name}${variant_name} PROPERTIES
       LABELS "unit;serial;rigidbody"
@@ -1315,6 +1319,68 @@ if(NOT PE_USE_MPI)
            COMMAND pe_coupling_walls_test cpread ${coupling_walls_cp} ${coupling_walls_ref})
   set_tests_properties(pe-coupling-walls-cpread PROPERTIES
     LABELS "integration;serial;interface;coupling" FIXTURES_REQUIRED coupling_walls)
+
+  # The load on a wall (Engine::wallLoad()) and the sphere-cylinder lubrication
+  # (LubricationConfig::cylinderWallTerms): action = reaction (weight, angular momentum about a
+  # rotating bob), the lubrication part, substeps, the one-step impulse against the formula with
+  # the curvature factor, the tangential drag of a rotating bob, both edges of the blend band, a
+  # restart bit for bit, the native equivalence. HardContactAndFluid (the solver of the FEAT
+  # coupling); the weight case also with HardContactSemiImplicitTimesteppingSolvers.
+  add_executable(pe_coupling_wall_load_test pe_coupling_wall_load_test.cpp)
+  target_link_libraries(pe_coupling_wall_load_test PRIVATE pe_static_lubstage_fluid)
+  if(PE_USE_JSON)
+    target_compile_definitions(pe_coupling_wall_load_test PRIVATE PE_COUPLING_TEST_NATIVE=1)
+  endif()
+  # (planefirst-native and planefirst-engine need a fresh process each: no sphere radius registered yet)
+  foreach(mode weight angmom lubplane cylformula cyltangential cylband cylfirst cylsliding symmetry symkeep opnormal
+          nativefirst planefirst-native planefirst-engine movable)
+    add_test(NAME pe-coupling-wall-load-${mode} COMMAND pe_coupling_wall_load_test ${mode})
+    set_tests_properties(pe-coupling-wall-load-${mode} PROPERTIES
+      LABELS "integration;serial;interface;coupling;lubrication")
+  endforeach()
+  add_executable(pe_coupling_wall_load_plain_test pe_coupling_wall_load_test.cpp)
+  target_link_libraries(pe_coupling_wall_load_plain_test PRIVATE pe_static_lubstage_plain)
+  # the orthogonal-projection cases (opnormal, plainopnormal) need the relaxation models of the two
+  # lubrication-stage solvers: compiled into these two targets only
+  target_compile_definitions(pe_coupling_wall_load_test PRIVATE PE_COUPLING_TEST_OP=1)
+  target_compile_definitions(pe_coupling_wall_load_plain_test PRIVATE PE_COUPLING_TEST_OP=1)
+  add_test(NAME pe-coupling-wall-load-plainweight COMMAND pe_coupling_wall_load_plain_test plainweight)
+  add_test(NAME pe-coupling-wall-load-plainopnormal COMMAND pe_coupling_wall_load_plain_test plainopnormal)
+  set_tests_properties(pe-coupling-wall-load-plainopnormal PROPERTIES LABELS "integration;serial;interface;coupling")
+  # a build whose configured solver records no wall impulses and keeps the material friction (pe's
+  # default HardContactEulerLagrange, or any solver other than the two lubrication-stage ones):
+  # wallLoad() and setSymmetryWall() refuse. Not registered when the configured solver is one of the
+  # two, which honour both.
+  if(NOT coupling_default_solver STREQUAL "pe::response::HardContactAndFluid" AND
+     NOT coupling_default_solver STREQUAL "pe::response::HardContactSemiImplicitTimesteppingSolvers")
+    add_executable(pe_coupling_wall_load_default_test pe_coupling_wall_load_test.cpp)
+    target_link_libraries(pe_coupling_wall_load_default_test PRIVATE pe_static)
+    add_test(NAME pe-coupling-wall-load-refuse COMMAND pe_coupling_wall_load_default_test refuse)
+    set_tests_properties(pe-coupling-wall-load-refuse PROPERTIES LABELS "integration;serial;interface;coupling")
+  endif()
+  set_tests_properties(pe-coupling-wall-load-plainweight PROPERTIES
+    LABELS "integration;serial;interface;coupling")
+  set(coupling_wl_cp ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_wall_load.cp)
+  set(coupling_wl_ref ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_wall_load_ref.txt)
+  add_test(NAME pe-coupling-wall-load-cpwrite
+           COMMAND pe_coupling_wall_load_test cpwrite ${coupling_wl_cp} ${coupling_wl_ref})
+  set_tests_properties(pe-coupling-wall-load-cpwrite PROPERTIES
+    LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_SETUP coupling_wl)
+  add_test(NAME pe-coupling-wall-load-cpread
+           COMMAND pe_coupling_wall_load_test cpread ${coupling_wl_cp} ${coupling_wl_ref})
+  set_tests_properties(pe-coupling-wall-load-cpread PROPERTIES
+    LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_REQUIRED coupling_wl)
+  set(coupling_wl_api ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_wall_load_api.txt)
+  add_test(NAME pe-coupling-wall-load-api COMMAND pe_coupling_wall_load_test api ${coupling_wl_api})
+  set_tests_properties(pe-coupling-wall-load-api PROPERTIES
+    LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_SETUP coupling_wl_api)
+  if(PE_USE_JSON)
+    add_test(NAME pe-coupling-wall-load-native
+             COMMAND pe_coupling_wall_load_test native ${coupling_wl_api}
+                     ${CMAKE_CURRENT_BINARY_DIR}/pe_coupling_wall_load_deck.json)
+    set_tests_properties(pe-coupling-wall-load-native PROPERTIES
+      LABELS "integration;serial;interface;coupling;lubrication" FIXTURES_REQUIRED coupling_wl_api)
+  endif()
 
   # Point classification: analytic, spatial index with the grid asserted active, ownership rule,
   # after motion with refresh; the legacy extern "C" queries give the same owners.

@@ -341,6 +341,23 @@ public:
     void setGravity(const Vec3& value) { gravity_ = value; }
     real getLubricationHysteresisDelta() const { return lubricationHysteresisDelta_; }
     void setLubricationHysteresisDelta(real value) { lubricationHysteresisDelta_ = value; }
+    /*!\brief JSON key lubricationBlendFraction_: the blend half-width as a fraction f of the pair cutoff
+     *        (0: the absolute lubricationHysteresisDelta_; 0 <= f <= 0.5).
+     *
+     * Native runs and planes: a plane's detection box is padded by aabbPadding() of the largest
+     * sphere radius registered when the box was last computed (at its creation and at the end of
+     * every pe step). An axis-aligned plane can miss a sphere-plane pair while its cached padding
+     * plus the sphere's is short of the end of the pair's band, contactThreshold + h_cut + b, until
+     * its box is refreshed. The tested case: the radius-scaled cutoff, a plane created before any
+     * sphere (no film padding of its own), f > 0: the FIRST world step misses the gaps between
+     * 2 contactThreshold + h_cut and contactThreshold + (1 + f) h_cut, the second finds the pair.
+     * Not affected: a plane created after a large enough sphere, pe's absolute cutoff (cutoffFactor
+     * 0: the absolute padding from the creation on), a plane not along an axis (unbounded box; e.g.
+     * also a plane x = 0 after its first step, whose normal rebuilt from its quaternion gets a
+     * round-off z component). The coupling API (pe::coupling::Engine::advance()) recomputes the plane boxes
+     * before stepping and is not affected. See doc/technical-notes/coupling-api.md, "The outer blend
+     * band".
+     */
     real getLubricationBlendFraction() const { return lubricationBlendFraction_; }
     void setLubricationBlendFraction(real value) { lubricationBlendFraction_ = value; }
     real getContactHysteresisDelta() const { return contactHysteresisDelta_; }
@@ -375,6 +392,8 @@ public:
     void setLubricationOnSeparation(bool value) { lubricationOnSeparation_ = value; }
     bool getLubricationWallTerms() const { return lubricationWallTerms_; }
     void setLubricationWallTerms(bool value) { lubricationWallTerms_ = value; }
+    bool getLubricationCylinderWallTerms() const { return lubricationCylinderWallTerms_; }
+    void setLubricationCylinderWallTerms(bool value) { lubricationCylinderWallTerms_ = value; }
     real getLubricationEpsCritical() const { return lubricationEpsCritical_; }
     void setLubricationEpsCritical(real value) { lubricationEpsCritical_ = value; }
     real getLubricationCutoffFactor() const { return lubricationCutoffFactor_; }
@@ -613,6 +632,7 @@ private:
     bool lubricationSlipCorrection_; //!< Vinogradova slip correction f*
     bool lubricationOnSeparation_; //!< Resist separating motion (suction) as well
     bool lubricationWallTerms_;  //!< Dedicated wall resqistance set for sphere-plane pairs
+    bool lubricationCylinderWallTerms_; //!< Sphere-cylinder wall pairs (off: none)
     real lubricationEpsCritical_; //!< eps_c = h_c/a_ref saturation/slip-length scale
     real lubricationCutoffFactor_; //!< eps_cut = h_cut/a_ref outer cutoff; 0 = legacy absolute
     real lubricationMeshClampFactor_; //!< Mesh clamp c: h_cut capped at c*dx_CFD; 0 = off

@@ -49,6 +49,8 @@
 #include <pe/core/io/BodySimpleAsciiWriter.h>
 #include <pe/core/joint/JointStorage.h>
 #include <pe/core/lubrication/LubricationStage.h>
+#include <pe/core/response/WallAttributes.h>
+#include <pe/core/response/WallLoads.h>
 #include <pe/core/lubrication/Params.h>
 #include <pe/core/Marshalling.h>
 #include <pe/core/MPI.h>
@@ -183,6 +185,11 @@ public:
    //! Opt-in marker: this pipeline invokes the shared lubrication stage, so it honors
    //! lubricationEnabled_ (see pe/interface/support/optional_collision_params.h).
    static constexpr bool hasLubricationStage = true;
+   //! The solver reports the impulses fixed bodies receive (pe/core/response/WallLoads.h).
+   static constexpr bool recordsWallLoads = true;
+   //! The solver makes the hard contacts of a symmetry wall frictionless (the second part of the
+   //! attribute, pe/core/response/WallAttributes.h; the first, no lubrication pair, is the detection's).
+   static constexpr bool honoursSymmetryWalls = true;
 
    //! Body-force semantics, read by the coupling API (pe/interface/coupling/BuildInfo.h): the
    //! velocity prediction adds World gravity to every awake movable body and, for spheres,
@@ -1690,6 +1697,16 @@ void CollisionSystem< C<CD,FD,BG,response::HardContactAndFluid> >::simulationSte
       log << "Detecting contacts...\n";
    }
 
+   // With pe's sphere-cylinder lubrication a fixed cylinder pads its box by the band of the largest
+   // registered sphere (CylinderBase::calcBoundingBox()); its box is recomputed before every contact
+   // search, so that a cylinder created before the spheres is padded in the first step as well
+   // (without the switch nothing is touched)
+   if( lubrication::isEnabled() && lubrication::getCylinderWallTerms() ) {
+      for( typename BS::Iterator b=bodystorage_.begin(); b!=bodystorage_.end(); ++b )
+         if( b->getType() == cylinderType && b->isFixed() )
+            b->calcBoundingBox();
+   }
+
    detector_.findContacts( contacts_ );
 
    pe_PROFILING_SECTION {
@@ -2065,7 +2082,10 @@ void CollisionSystem< C<CD,FD,BG,response::HardContactAndFluid> >::resolveContac
          if( useSplitImpulse_ && dist_[j] < 0 )
             dist_[j] = 0;
 
-         mu_[j]       = c->getFriction();
+         // a symmetry wall's hard contacts are frictionless (pe/core/response/WallAttributes.h)
+         mu_[j]       = ( wallattr::anySymmetry() && ( wallattr::isSymmetry( c->getBody1()->getSystemID() ) ||
+                                                       wallattr::isSymmetry( c->getBody2()->getSystemID() ) ) )
+                        ? real(0) : c->getFriction();
 
          Mat3 diag    = -( r1_[j] % b1->getInvInertia() % r1_[j] + r2_[j] % b2->getInvInertia() % r2_[j] );
          diag[0]     += b1->getInvMass() + b2->getInvMass();
@@ -2375,6 +2395,18 @@ void CollisionSystem< C<CD,FD,BG,response::HardContactAndFluid> >::resolveContac
 #else
       UNUSED( delta_max );
 #endif
+   }
+
+   // Wall loads (opt-in, pe/core/response/WallLoads.h): the final impulse of every hard contact
+   // with a fixed body is what that body received in this step (p_ acts on body 1, -p_ on body 2;
+   // the split-impulse pseudo impulses below are a position correction, not momentum)
+   if( wallloads::isEnabled() ) {
+      for( size_t i = 0; i < p_.size(); ++i ) {
+         if( body1_[i]->isFixed() )
+            wallloads::addContact( body1_[i]->getSystemID(), p_[i], r1_[i] % p_[i] );
+         if( body2_[i]->isFixed() )
+            wallloads::addContact( body2_[i]->getSystemID(), -p_[i], r2_[i] % ( -p_[i] ) );
+      }
    }
 
    // Split impulse: the position solve. Normal-only, non-negative pseudo impulses on separate
@@ -3209,7 +3241,15 @@ real CollisionSystem< C<CD,FD,BG,response::HardContactAndFluid> >::relaxInelasti
       // Project.
       real flimit( mu_[i] * p_cf[0] );
       real fsq( p_cf[1] * p_cf[1] + p_cf[2] * p_cf[2] );
-      if( p_cf[0] > 0 && fsq < flimit * flimit ) {
+      if( mu_[i] == real(0) && p_cf[0] < real(0) ) {
+         // A frictionless contact (mu == 0, e.g. at a symmetry wall) whose trial impulse separates:
+         // the cone degenerates to the half-line {(p_n, 0, 0) : p_n >= 0}, the projection is zero.
+         // (The dual-cone test below divides by mu^2 = 0, p_n / 0 = -inf, and never holds; the
+         // dynamic branch would keep the tensile p_n. For mu == 0 and p_n >= 0 that branch already
+         // gives the half-line's (p_n, 0, 0). Results with mu > 0 do not pass here.)
+         p_cf = Vec3();
+      }
+      else if( p_cf[0] > 0 && fsq < flimit * flimit ) {
          // Unconstrained minimum is in cone leading to a static contact and no projection
          // is necessary.
       }
@@ -3223,9 +3263,14 @@ real CollisionSystem< C<CD,FD,BG,response::HardContactAndFluid> >::relaxInelasti
          // The contact is dynamic.
          real f( std::sqrt( fsq ) );
          p_cf[0] = ( f * mu_[i] + p_cf[0] ) / ( sq( mu_[i] ) + 1 );
-         real factor( mu_[i] * p_cf[0] / f );
-         p_cf[1] *= factor;
-         p_cf[2] *= factor;
+         // f == 0 (no tangential trial impulse, e.g. a purely normal impact on a frictionless
+         // contact, mu == 0, where the cone test above is 0 < 0): the tangential components are
+         // zero and stay zero; the factor would be 0/0
+         if( f > real(0) ) {
+            real factor( mu_[i] * p_cf[0] / f );
+            p_cf[1] *= factor;
+            p_cf[2] *= factor;
+         }
       }
 
       Vec3 p_wf( contactframe * p_cf );

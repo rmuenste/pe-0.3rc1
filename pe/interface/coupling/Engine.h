@@ -72,6 +72,19 @@
 //*************************************************************************************************
 
 
+//*************************************************************************************************
+/*!\brief Defined (to 1) by the coupling API with the wall loads and sphere-cylinder lubrication.
+ * \ingroup coupling
+ *
+ * The functions and types this adds (Engine::wallLoad(), WallLoad, Engine::setSymmetryWall(),
+ * Engine::isSymmetryWall(), LubricationConfig::cylinderWallTerms, BuildInfo::wallLoads,
+ * BuildInfo::symmetryWalls) are not present in older pe versions with the coupling API; a client
+ * that needs them tests this macro.
+ */
+#define PE_COUPLING_WALL_LOADS 1
+//*************************************************************************************************
+
+
 namespace pe {
 
 namespace coupling {
@@ -333,6 +346,9 @@ public:
                                        std::uint64_t userId = 0 );
    void       setWallRotation        ( BodyId wall, double angularSpeed );
    bool       isWall                 ( BodyId id ) const;
+   WallLoad   wallLoad               ( BodyId wall ) const;
+   void       setSymmetryWall        ( BodyId wall, bool symmetry = true );
+   bool       isSymmetryWall         ( BodyId wall ) const;
    //@}
    //**********************************************************************************************
 

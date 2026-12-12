@@ -292,13 +292,13 @@ make the whole library build under any solver: under `pe::response::FFDSolver`, 
   `ShapeKind::innerCylinder` is new (inner cylinders were `other`).
 - Contacts: sphere-cylinder through GJK/EPA, sphere-inner cylinder analytically
   (`MaxContacts::collideSphereInnerCylinder()`, which also creates contacts at a positive gap
-  below `wallThreshold`). **pe's lubrication add-on has sphere-sphere and sphere-plane pairs
-  only: there is no lubrication between a sphere and a cylinder wall** (a later extension of the
-  add-on). Tested (`pe-coupling-walls-lubrication`): a sphere pressed against a rotating bob, the
-  lateral surface of a rotating inner cylinder (centred and away from the origin) and its end
-  cap behaves bit for bit the same over 60 steps with lubrication off and with `kroupaDeficit`:
-  the inner cylinder's positive-gap contacts stay ordinary hard contacts, and no lubrication acts
-  on cylinder walls. A sphere moving towards the lateral surface from a gap between
+  below `wallThreshold`). **Lubrication between a sphere and the lateral surface of a cylinder
+  wall exists only with `LubricationConfig::cylinderWallTerms`** (off by default; see
+  "Lubrication"). Tested with the switch off (`pe-coupling-walls-lubrication`): a sphere pressed
+  against a rotating bob, the lateral surface of a rotating inner cylinder (centred and away from
+  the origin) and its end cap behaves bit for bit the same over 60 steps with lubrication off and
+  with `kroupaDeficit`: the inner cylinder's positive-gap contacts stay ordinary hard contacts,
+  and no lubrication acts on cylinder walls. A sphere moving towards the lateral surface from a gap between
   `contactThreshold` and `wallThreshold` gets its positive-gap hard contact in that step, also
   with `kroupaDeficit` (bit for bit the same; `pe-coupling-walls-positivegap`). Both end caps get
   a contact when both are within the band (a container hardly longer than the sphere;
@@ -353,6 +353,32 @@ is installed.
   With the expert switch `aabbInflation = false` only the contact padding remains and a pair in the
   lubrication band can be missed whatever the blend is; the coverage statement does not hold
   there. With the add-on off the stored fraction is 0.
+  **Native runs (without the Engine): a plane created before the spheres.** The coarse detection
+  finds a sphere-plane pair only while the two boxes overlap, i.e. up to the gap
+  `2 contactThreshold + p_sphere + p_plane`, with p_sphere = `aabbPadding( a )` the sphere's own film
+  padding and p_plane the plane's: `aabbPadding()` of the largest sphere radius registered when the
+  plane's box was last computed, at its creation and at the end of every pe step. The criterion: an
+  axis-aligned plane (normal exactly along a coordinate axis) can miss a pair whose gap lies between
+  that sum and the end of the pair's band, `contactThreshold + h_cut + b` (b = f h_cut, or the
+  absolute half-width with f = 0), while its cached padding is insufficient, until its box is
+  refreshed: in a native run (`World::simulationStep()` without `Engine::advance()`) at the end of
+  the first pe step. The tested case (`pe-coupling-wall-load-planefirst-native`) is the radius-scaled
+  cutoff (cutoffFactor > 0, p_sphere = h_cut) with a plane created before any sphere (no film
+  padding of its own, p_plane = 0): the first world step misses the gaps
+  `2 contactThreshold + h_cut <= gap < contactThreshold + (1 + f) h_cut` (a = 0.5, h_cut = 0.25,
+  f = 0.5: about (0.25, 0.375)), the second step finds the pair. Not affected, or less: a plane
+  created after a smaller sphere already carries that sphere's padding; with pe's absolute cutoff
+  (cutoffFactor = 0) `aabbPadding()` is the absolute h_cut whatever the radius, so a plane created
+  before every sphere is padded by it and nothing is missed (b <= h_cut); a plane whose normal is not
+  along an axis has an unbounded box and misses nothing. The last case includes planes created
+  along an axis whose normal pe rebuilds from the orientation quaternion after a step: a plane
+  x = 0 (normal +x) gets the normal (1, 0, 2^-52) after its first step and from then on an unbounded
+  box (`planefirst-*` therefore use a plane z = 0, whose unit quaternion keeps (0, 0, 1) exactly,
+  and assert that its box stays bounded: 1e-8 at creation, 0.25 after a step). The coupling API is
+  not affected: `advance()` recomputes the plane boxes before stepping (above). pe's accepted
+  native behaviour, unchanged; tests `pe-coupling-wall-load-planefirst-native` and
+  `-planefirst-engine` (each in a fresh process). The cylinder walls of `cylinderWallTerms` have no
+  such dependence (below).
 
 - **A setup call**: refused (`std::logic_error`) once the world holds a body, because pe pads a
   body's detection box by the lubrication band when it files it.
@@ -383,9 +409,154 @@ is installed.
   (0, 0, 1) through the origin, satisfies that. With lubrication off the box is the creation box
   bit for bit. A restart with a sphere-plane pair in the
   outer band of the plane's box continues bit for bit (`pe-coupling-lubrication-plane-legacy-*`,
-  `-full-*`). Spheres pad by their own radius and cylinder walls get no lubrication padding, so no
-  other body depends on the creation order.
+  `-full-*`). Spheres pad by their own radius; cylinder walls get a lubrication padding only with
+  `cylinderWallTerms` (below), so without it no other body depends on the creation order.
+- **Sphere-cylinder pairs (`cylinderWallTerms`, JSON key `lubricationCylinderWallTerms_`, off by
+  default).** With the switch a sphere and the lateral surface of a cylinder wall (a bob, the
+  sphere outside: convex) or of an inner cylinder (the sphere inside: concave) form a lubrication
+  pair. Model: a sphere-wall pair with pe's wall resistance set (eps = h / a, aRef = a the
+  sphere's radius, the cutoff, the blend band and the deficit reference as for a sphere-plane
+  pair), h the exact radial gap rho - (R + a) or R - (rho + a) (rho: the distance of the sphere's
+  centre from the axis). The leading singular term of the normal (squeeze) resistance carries the
+  curvature factor of the gap h(x,y) = h0 + x^2/(2 R1) + y^2/(2 R2), R1 = a along the axis,
+  R2 = a R / (R + a) (convex) or a R / (R - a) (concave): the Reynolds equation
+  div(h^3 grad p) = -12 mu V has p = C / h^2 with C = 6 mu V / (1/R1 + 1/R2), and
+  F_n = 12 pi mu V (R1 R2)^(3/2) / ((R1 + R2) h0) = g 6 pi mu V a^2 / h0 with
+  g = 2 lambda^(3/2) / (1 + lambda), lambda = R2 / a (`lubrication::cylinderCurvatureFactor()`;
+  a = 0.5 against R = 5: g = 0.908; inside R = 10: g = 1.052; R -> infinity: g -> 1). Where the
+  factor is applied: g multiplies the 1/eps term of the wall coefficient C_n(eps) = g/eps -
+  (1/5) ln eps - (1/21) eps ln eps; the saturation (eps from max(h, minGap, h_c)) and the slip
+  factor act on that coefficient as for a plane (so g multiplies the leading term at the
+  saturated gap, and the slip factor the whole coefficient); the deficit model subtracts
+  C_n(eps_cut) with the same g, so the deficit stays zero at the cutoff; the legacy model
+  multiplies its force 6 pi mu a^2 V / h by g. The sliding, rolling and twisting (logarithmic)
+  terms are the sphere-plane ones unchanged: correct to leading order in a / R only. The wall's
+  velocity: its material velocity at the contact point, v_wall = v2 + w2 x r2 (for a bob rotating
+  with `setWallRotation()` the surface velocity Omega R e_theta), is the wall's translation past the
+  sphere: it enters the relative sliding velocity v_s = tangential part of (v1 - v_wall), with the
+  wall's translation coefficients (force 8/15 ln, torque 2/15 ln), and the wall contributes nothing
+  to the rotational sliding v_cs = tangential part of w1 x r1 (to leading order in a / R a wall patch
+  moving past a sphere is the sphere translating past a wall at rest); the normal velocity
+  n . (v1 + w1 x r1 - v_wall) and the twist n . (w1 - w2) keep the wall's velocities; the impulses act
+  on the wall at the contact point. Every other pair keeps its arithmetic bit for bit.
+  Measured (`-cylsliding`, a = 0.5, gap 0.02, mu = 0.2, U = 0.1): a sphere at rest next to a bob of
+  R/a = 10 and 1000, next to a rotating outer wall (R/a = 20), and a sphere moving with -U past a plane
+  at rest get the same force and torques about the sphere's centre of equal magnitude (the outer
+  wall's with the opposite sign: it touches the sphere on the other side), for both models and both
+  schemes, equal to independent values computed in the test from the wall coefficients (force
+  6 pi mu a U C_F, C_F = 8/15 L + 64/375 eps L, L = -ln eps; torque 8 pi mu a^2 U C_T + (a + gap) F,
+  C_T = 2/15 L + 86/375 eps L; the deficit form with C(eps) - C(eps_cut)): 0.32773873 and 0.22806750
+  (kroupa2016), 0.24690673 and 0.16443321 (kroupaDeficit), to 1e-6; a sphere moving with the surface
+  gets none. Fixed cylinders
+  only (a movable cylinder forms no pair: the model is a wall model). Only the lateral surface: the pair exists while the projection of the
+  sphere's centre onto the axis lies within the cylinder's length; the end caps have hard
+  contacts only. Exclusion rule: a sphere with 2 a > R forms no pair (hard contacts only;
+  `lubrication::cylinderPairAdmissible()`), since the factor holds to leading order in a / R.
+  Detection: the fine detection computes the radial gap analytically (independent of the GJK hard
+  contact) and creates the pair below contactThreshold + (1 + f) h_cut; a cylinder wall's box is
+  padded like a plane's, by `aabbPadding()` of the largest registered sphere radius, and the
+  solvers with a lubrication stage recompute the boxes of the fixed cylinders before every contact
+  search (only with the switch; also in a native world step without `advance()`), so the coarse
+  detection finds every pair up to the end of its blend band for every allowed fraction and every
+  creation order (the two paddings sum to at least 2 h_cut >= (1 + f) h_cut); an inner cylinder's box
+  is its full extent anyway. pe's planes keep their accepted behaviour: in a native run an
+  axis-aligned plane created before the first sphere can miss a pair near the end of the blend band
+  in the first world step (see "The outer blend band" above; `-planefirst-native`). The switch acts only with the
+  add-on enabled.
+  Tests: `pe-coupling-wall-load-cylformula`, `-cyltangential`, `-cylsliding`, `-cylband`,
+  `-cylfirst`, `-nativefirst`, `-movable`, `-cpwrite`/`-cpread`, `-native` (below).
+- **Symmetry walls (`setSymmetryWall( wall )`).** A wall that stands for a symmetry plane of the
+  fluid problem (a sphere there meets its mirror image, which has no tangential and no twisting
+  resistance against it): (i) the add-on creates no lubrication pair with it, whatever the model;
+  (ii) its hard contacts are frictionless whatever the materials' friction coefficients (the solvers
+  use a zero coefficient; `pe/core/response/WallAttributes.h`). Only `HardContactAndFluid` and
+  `HardContactSemiImplicitTimesteppingSolvers` honour (ii) (`BuildInfo::symmetryWalls`); with any
+  other solver `setSymmetryWall( wall )` refuses (`std::runtime_error`; unmarking is accepted). Its
+  hard contacts and its wall load stay (a normal load only). Any wall (plane, cylinder wall, inner
+  cylinder wall); `isSymmetryWall()` reads it back. Not part of a checkpoint: a restart that
+  recreates the walls sets it again, as `setWallRotation()`; `acknowledgeWorldReload()` drops it.
+  It stays with the wall while the wall exists, also across the replacement of the Engine handle;
+  the records of bodies that no longer exist are dropped whenever the attribute is set, and the
+  detection and the solvers test an inline "any symmetry wall" flag before the lookup.
+  Walls without it are bit for bit as before. A mirror-pair normal lubrication is not modelled.
+  "Bit for bit as with lubrication off" holds outside the additional entry interval of the
+  hard-contact blend band, `contactThreshold <= gap < contactThreshold + contactBlendHalfWidth`
+  (1e-8 <= gap < 1.1e-8 with the double defaults; with lubrication off a hard contact starts below
+  `contactThreshold`): there the wall has the hard-contact entry of a run with lubrication on, as
+  every other pair (a hard contact, which the attribute keeps, not a film force).
+  With pe's orthogonal-projection relaxation models
+  (`InelasticCoulombContactByOrthogonalProjections` and its approximate variant; not the solvers'
+  default, and not selectable through this API) a frictionless contact (mu = 0: a symmetry wall,
+  or materials whose friction coefficients sum to 0) is projected onto its degenerate cone, the
+  half-line p_n >= 0: without tangential trial impulse (e.g. a purely normal impact) its tangential
+  impulse stays zero (the dynamic branch no longer divides by the zero magnitude), and a trial
+  impulse that separates (p_n < 0) gives no impulse at all. The latter is a deliberate change of
+  pe's native result in exactly this case (these relaxation models, mu = 0, a separating trial
+  impulse): before, the dual-cone test, which divides by mu^2 = 0, never held, and the dynamic
+  branch kept the tensile normal impulse, so a sphere leaving the wall lost almost all its
+  separating speed and the wall took a tensile load. Every result with mu > 0 is bit for bit as
+  before. Known limitations, unchanged: `HardContactEulerLagrange` has the same function without
+  either correction (a frictionless separating contact keeps the tensile impulse there, and a
+  frictionless purely normal impact divides 0/0; it does not honour symmetry walls anyway); with
+  mu > 0 the dual-cone test of these models (`fsq < p_n / mu^2`) cannot hold for p_n < 0 either,
+  so a separating contact with friction still gets a nonzero impulse in these models (a sphere
+  touching a plane of friction coefficient 1 and leaving it normally at 1 leaves at 0.34, the wall
+  takes a tensile load; with sliding, mu 0.2, the separating speed is changed in either direction);
+  pe's default decoupling model detects separation by the normal velocity and is not affected.
+  Tests (`-symmetry`, `-symkeep`, `-opnormal`, `-plainopnormal`, `-refuse`, `-cpwrite`/`-cpread`):
+  a sphere sliding, spinning and approaching inside the band of a symmetry plane is bit for bit
+  that of lubrication off while an ordinary plane and a cylinder wall in the same world lubricate;
+  friction 0.5, a sphere pressed by gravity and sliding: its velocity is kept exactly and the
+  plane's load is normal only, an ordinary plane brakes it; the same after a handle replacement;
+  a purely normal impact with both orthogonal-projection models and both solvers: finite, stopped
+  to the relaxation's convergence (|v_z| below 1e-3 of the impact speed; 8e-5 measured), no
+  tangential velocity, bit for bit that on an ordinary plane; a sphere touching the plane and
+  leaving it (purely normal, and sliding and spinning), on a symmetry plane and on a plane of
+  friction 0, with both models and both solvers: its velocity and spin kept exactly, no wall load,
+  the symmetry plane bit for bit the plane of friction 0.
 - One scalar mesh width for the whole world: exact only for a uniform mesh.
+
+## Wall loads
+
+`wallLoad( wall )` (announced by `PE_COUPLING_WALL_LOADS`) returns the load the bodies exerted on
+a wall (a plane, a cylinder wall, an inner cylinder wall) during the last `advance()`: the sum of
+the impulses the wall received in all pe steps of that `advance()` (the final impulses of the
+hard contacts with the wall, the lubrication impulses of the add-on's pairs with the wall)
+divided by its step size dt, i.e. a time average over the coupling step, with the contact and
+the lubrication parts separately (`WallLoad`). The torques are about the wall's reference point,
+`BodyState::position` of the wall: a cylinder wall's centre on its axis, a plane's anchor point
+normal * offset. Forces act on the wall.
+
+- What pe does with impulses on fixed bodies: they have zero inverse mass and inertia, so the
+  solver's velocity updates of a fixed body are no-ops (pe prescribes its velocity; a rotating
+  wall keeps its angular velocity), and the impulses it receives existed nowhere. The solvers
+  with a lubrication stage (`HardContactAndFluid`, `HardContactSemiImplicitTimesteppingSolvers`)
+  now report them (`pe/core/response/WallLoads.h`, opt-in; the Engine switches it on): after
+  the iterations (and the restitution post-pass) the final impulse p of every hard contact with a
+  fixed body, -p on body 2, and its angular impulse r x p about the body's position (the split
+  impulse's pseudo impulses are a position correction and are not counted); the lubrication stage
+  every impulse it applies with a fixed body. For a wall pair pe's model has no pure torque on the
+  wall side; the film carries no net moment (Stokes, no fluid inertia), so the wall's pure
+  torque is the reaction of the sphere's. Recording reads the impulses only: no result changes.
+- Zero and `available == false` before the first `advance()` and after `readCheckpoint()` (or
+  `acknowledgeWorldReload()`) until the next `advance()`: the checkpoint does not store the
+  value that refers to the step before it (its format is unchanged); the series of a restarted
+  run equals the uninterrupted one bit for bit from the first resumed `advance()` on
+  (`pe-coupling-wall-load-cpwrite`/`-cpread`; `-weight` reads a checkpoint back into the running
+  Engine: not available, then the weight again after `advance()`). A wall without contacts in the step has zero
+  load.
+- One process only (`std::runtime_error` on several, as the cylinder walls). Only the solvers that
+  record the impulses (`HardContactAndFluid`, `HardContactSemiImplicitTimesteppingSolvers`,
+  `BuildInfo::wallLoads`); with another solver `wallLoad()` throws `std::runtime_error`
+  (`pe-coupling-wall-load-refuse`: the configured solver of the build, registered only when it is
+  neither of the two, e.g. pe's default `HardContactEulerLagrange`).
+- Tests: a settled sphere's wall force equals its weight to the last bit (one and four substeps;
+  also with `HardContactSemiImplicitTimesteppingSolvers`); a sphere pressed by a radial load
+  against a rotating bob, no fluid: the bob's axial torque impulse plus the change of the
+  sphere's angular momentum about the axis is at most 2.4e-17 per step against changes of 7e-3
+  (summed 5.5e-17); the lubrication part of a plane equals minus the sphere's momentum change per
+  time to 3e-14 (kroupa2016 and legacy, one and four substeps); the same for a sphere-cylinder
+  pair, force and axial torque.
 
 ## Enumeration and state
 
@@ -871,8 +1042,8 @@ about loads applied through `applyLoads()`.
 - Creation of shapes other than spheres and planes, body destruction, joints (use native pe).
 - Case setup functions, configuration files, output writers (VTK, POV-Ray), logging.
 - Lubrication on several processes; a local mesh width (one scalar per world only); lubrication
-  between spheres and cylinder walls (the add-on has sphere-sphere and sphere-plane pairs).
-- Cylinder walls on several processes.
+  at the end caps of cylinder walls.
+- Cylinder walls and wall loads on several processes.
 - Sleep-mode checkpoints.
 
 ## Tests
@@ -906,6 +1077,19 @@ All in `tests/interface/`, each scenario in its own process, label `coupling`
 | `pe-coupling-walls-positivegap` | a sphere moving towards the lateral surface from a gap of 1e-3 (between contactThreshold and wallThreshold): the contact acts in that step, the same bit for bit with lubrication off and kroupaDeficit |
 | `pe-coupling-walls-lubrication` | the wall contact cases with the wall rotating, 60 steps: bit for bit the same with lubrication off and with `kroupaDeficit` |
 | `pe-coupling-walls-cpwrite`/`-cpread` | a restart with a rotating bob and an inner cylinder bit for bit |
+| `pe-coupling-wall-load-weight`, `-plainweight` | `wallLoad()`: zero before the first step, the refusals; a sphere settled on a plane: the wall force equals the weight (substeps 1 and 4; `HardContactAndFluid` and `HardContactSemiImplicitTimesteppingSolvers`), the torque about the plane's anchor |
+| `pe-coupling-wall-load-angmom` | a sphere pressed by a radial load against a rotating bob, no fluid: axial torque impulse plus angular momentum change zero to round-off, per step and summed |
+| `pe-coupling-wall-load-lubplane` | a sphere approaching a plane with lubrication: the wall's lubrication force and torque are minus the sphere's (substeps 1 and 4), no contact part |
+| `pe-coupling-wall-load-cylformula` | `cylinderWallTerms`: the one-step force of a sphere approaching the bob (R/a = 10, 20) and the outer wall against 6 pi mu V a^2 g / h0 within the log terms, and against the full wall coefficient with g within the exponential update; none without the switch; R/a = 1000 within 2 a/R of a plane; 2 a > R excluded; the wall load holds the reaction; the explicit-capped scheme, the legacy model and the pair coefficient (wall terms off) carry the factor; the deficit vanishes at the cutoff; no pair beyond the end of the cylinder or for a sphere on the axis; the bob's box padded only with the switch; the model functions directly |
+| `pe-coupling-wall-load-cyltangential` | a sphere at rest next to a rotating bob: dragged along the surface velocity with the switch, at rest without; the bob's lubrication torque balances the sphere's angular momentum change |
+| `pe-coupling-wall-load-cylband` | both edges of the blend band of a sphere-cylinder pair (bob and outer wall, f = 0.2 and 0.5, the wall created first): just inside the end of the ramp lubricated, just beyond it bit for bit as off; below the start bit for bit as a sharp band, above it different |
+| `pe-coupling-wall-load-cylsliding` | a rotating bob (R/a = 10, 1000) and a rotating outer wall drag a sphere at rest as a plane past which the sphere moves: the force and the torque about the sphere's centre (equal magnitude, the outer wall's opposite) against independent values of the deck (kroupa2016 and kroupaDeficit, both schemes, to 1e-6); none for a sphere moving with the surface |
+| `pe-coupling-wall-load-symmetry`, `-symkeep` | symmetry walls: no lubrication pair, frictionless hard contact, normal wall load only; ordinary walls in the same world unchanged; the attribute kept across a handle replacement, the record of a destroyed wall dropped when the attribute is set |
+| `pe-coupling-wall-load-opnormal`, `-plainopnormal` | both orthogonal-projection relaxation models, `HardContactAndFluid` and `HardContactSemiImplicitTimesteppingSolvers` (compiled into these two targets only): a purely normal impact on a symmetry plane (friction 0.5): finite, the normal velocity stopped to the relaxation's convergence (below 1e-3 of the impact speed), no tangential velocity, bit for bit the impact on an ordinary plane; a sphere touching the plane and leaving it (purely normal; sliding and spinning) on a symmetry plane and on a plane of friction 0: velocity and spin kept exactly, no wall load (no tensile impulse) |
+| `pe-coupling-wall-load-nativefirst`, `-movable`, `-refuse` | the first native world step with the bob created first (pair found at the end of the band); a movable cylinder forms no pair; `wallLoad()` and `setSymmetryWall()` refused by `HardContactEulerLagrange` |
+| `pe-coupling-wall-load-planefirst-native`, `-planefirst-engine` | each in a fresh process: a plane z = 0 created before the first sphere, f = 0.5, the pair just inside the end of the band: the first native world step misses it (bit for bit as off), the second finds it; the first `advance()` finds it; the plane's box stays bounded (1e-8 at creation, padded after the first step), so the pair is found through the padding |
+| `pe-coupling-wall-load-cpwrite`/`-cpread` | a plane, a rotating bob and a sphere with the cylinder terms: the restart continues the states and both wall loads bit for bit; no wall load after `readCheckpoint()` until `advance()` |
+| `pe-coupling-wall-load-api`/`-native` | the cylinder terms through the API and through a JSON deck with `lubricationCylinderWallTerms_`: the same trajectory and bob torque bit for bit |
 | `pe-coupling-mpi`, `pe-coupling-mpi-single` | two ranks: synchronization before the first step (creation only, and after a handle replacement), relaxation across the cut, API planes with equal ids, shadow copies reported and classified, refusals, exclusive section; one rank: fully functional, a sphere resting on an API plane |
 
 ## Related notes

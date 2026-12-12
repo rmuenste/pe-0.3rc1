@@ -126,10 +126,12 @@ struct PairKinematics {
    Vec3 w1;    //!< Angular velocity of body 1
    Vec3 w2;    //!< Angular velocity of body 2
    real aRef;  //!< Reference radius for eps (see above)
-   bool wall;  //!< True for sphere-plane pairs (body 1 = sphere)
+   bool wall;  //!< True for sphere-plane and sphere-cylinder pairs (body 1 = sphere)
    real hCut = real(0);  //!< Pair's effective activation gap (lubricationCutoff(aRef), mesh
                          //!< clamp included), set by the stage. Consumed by modelKroupaDeficit
                          //!< as the subtraction reference; 0 = unknown -> deficit inactive.
+   real curvature = real(1);  //!< Factor g of the leading (1/eps) normal term: 1 for a plane,
+                              //!< cylinderCurvatureFactor() for a sphere-cylinder pair.
 };
 //*************************************************************************************************
 
@@ -186,6 +188,32 @@ inline real effectiveGap( real h, real hc, real minGap )
 
 
 //*************************************************************************************************
+/*!\brief The curvature factor g of the leading normal (squeeze) term of a sphere-cylinder pair.
+ *
+ * \param a The sphere's radius.
+ * \param R The radius of the cylinder's lateral surface.
+ * \param concave False for a convex wall (a Cylinder, the sphere outside), true for a concave
+ *        wall (an InnerCylinder, the sphere inside); requires R > a.
+ * \return g = 2 lambda^(3/2) / (1 + lambda) with lambda = R2 / a.
+ *
+ * Near the closest point the gap is h(x,y) = h0 + x^2/(2 R1) + y^2/(2 R2), x along the axis,
+ * R1 = a, y around it, 1/R2 = 1/a + 1/R (convex) or 1/a - 1/R (concave). The Reynolds equation
+ * div( h^3 grad p ) = 12 mu dh/dt = -12 mu V has the solution p = C / h^2 with
+ * C = 6 mu V / (1/R1 + 1/R2) (div( h^3 grad(C/h^2) ) = -2 C laplace h = -2 C (1/R1 + 1/R2)), and
+ * F = integral of p = 2 pi sqrt(R1 R2) C / h0 = 12 pi mu V (R1 R2)^(3/2) / ((R1 + R2) h0)
+ * = g * 6 pi mu V a^2 / h0, the sphere-plane value times g. R -> infinity gives g -> 1. The
+ * factor multiplies the leading 1/eps term only; the logarithmic terms (normal, sliding,
+ * rolling, twisting) are the sphere-plane ones, correct to leading order in a / R.
+ */
+inline real cylinderCurvatureFactor( real a, real R, bool concave )
+{
+   const real lambda( concave ? R / ( R - a ) : R / ( R + a ) );
+   return real(2) * lambda * std::sqrt( lambda ) / ( real(1) + lambda );
+}
+//*************************************************************************************************
+
+
+//*************************************************************************************************
 /*!\brief Legacy normal lubrication force magnitude.
  *
  * Byte-identical to the expression historically used in HardContactLubricated
@@ -213,13 +241,22 @@ namespace detail {
 
 inline real clampPos( real x ) { return x > real(0) ? x : real(0); }
 
-//! Normal squeeze coefficient C_n(eps): pair eq 12 / wall eq 16.
-inline real coeffNormal( real eps, bool wall )
+//! Normal squeeze coefficient C_n(eps): pair eq 12 / wall eq 16. \a g multiplies the leading
+//! (1/eps) term only: the curvature factor of a sphere-cylinder pair (1 otherwise; a factor 1
+//! leaves every bit of the result unchanged).
+inline real coeffNormal( real eps, bool wall, real g = real(1) )
 {
    const real L = std::log( eps );
+   // g = 1 (every pair but sphere-cylinder): the expressions of the plain coefficient, kept
+   // separate so that no floating-point contraction can differ from the code before the factor
+   if( g == real(1) ) {
+      if( wall )
+         return clampPos( real(1) / eps - real(1) / real(5) * L - real(1) / real(21) * eps * L );
+      return clampPos( real(0.25) / eps - real(9) / real(40) * L - real(3) / real(112) * eps * L );
+   }
    if( wall )
-      return clampPos( real(1) / eps - real(1) / real(5) * L - real(1) / real(21) * eps * L );
-   return clampPos( real(0.25) / eps - real(9) / real(40) * L - real(3) / real(112) * eps * L );
+      return clampPos( g / eps - real(1) / real(5) * L - real(1) / real(21) * eps * L );
+   return clampPos( real(0.25) * g / eps - real(9) / real(40) * L - real(3) / real(112) * eps * L );
 }
 
 //! Sliding force coefficient of v_s: pair eq 13 / wall eq 17.
@@ -295,16 +332,18 @@ inline real slip( real hEff, real aRef, const ModelConfig& cfg )
 /*!\brief Normal squeeze resistance K_n >= 0 such that F_n = -K_n * vrn * n.
  */
 inline real normalResistance( real h, real aRef, bool wall, const ModelConfig& cfg,
-                              real hCut = real(0) )
+                              real hCut = real(0), real curvature = real(1) )
 {
    real hEff, eps;
    detail::gapAndEps( h, aRef, cfg, hEff, eps );
    const bool useWall = wall && cfg.wallTerms;
-   real c = detail::coeffNormal( eps, useWall );
+   real c = detail::coeffNormal( eps, useWall, curvature );
    if( cfg.model == modelKroupaDeficit && hCut > real(0) ) {
+      // the curvature factor multiplies the same leading term at the cutoff, so that the
+      // deficit stays zero there
       real hEffCut, epsCut;
       detail::gapAndEps( hCut, aRef, cfg, hEffCut, epsCut );
-      c = std::max( real(0), c - detail::coeffNormal( epsCut, useWall ) );
+      c = std::max( real(0), c - detail::coeffNormal( epsCut, useWall, curvature ) );
    }
    return real(6) * M_PI * cfg.viscosity * aRef * c
           * detail::slip( hEff, aRef, cfg );
@@ -393,7 +432,8 @@ inline PairWrench computeWrench( const PairKinematics& k, const ModelConfig& cfg
       if( vrn < real(0) ) {
          const real gap  = std::max( k.h, cfg.minGap );
          const real Reff = k.wall ? k.aRef : real(0.5) * k.aRef;
-         wr.Fn = legacyForceMagnitude( gap, Reff, cfg.viscosity, vrn ) * k.n;
+         wr.Fn = ( k.curvature == real(1) ? legacyForceMagnitude( gap, Reff, cfg.viscosity, vrn )
+                   : legacyForceMagnitude( gap, Reff, cfg.viscosity, vrn ) * k.curvature ) * k.n;
       }
       return wr;
    }
@@ -423,7 +463,10 @@ inline PairWrench computeWrench( const PairKinematics& k, const ModelConfig& cfg
 
    // Normal squeeze force: F_n = -K_n vrn n (resists approach AND separation unless disabled)
    if( vrn < real(0) || cfg.resistSeparation ) {
-      wr.Fn = -( preF * dc( detail::coeffNormal ) ) * vrn * k.n;
+      real cn = detail::coeffNormal( eps, useWall, k.curvature );
+      if( deficit )
+         cn = std::max( real(0), cn - detail::coeffNormal( epsCut, useWall, k.curvature ) );
+      wr.Fn = -( preF * cn ) * vrn * k.n;
    }
 
    if( cfg.tangential ) {

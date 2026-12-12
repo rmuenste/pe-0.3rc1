@@ -144,6 +144,7 @@ inline void applyOptionalLubricationParams(CollisionSystemT& cs, const Simulatio
   set.slipCorrection = config.getLubricationSlipCorrection();
   set.resistSeparation = config.getLubricationOnSeparation();
   set.wallTerms = config.getLubricationWallTerms();
+  set.cylinderWallTerms = config.getLubricationCylinderWallTerms();
   set.epsCritical = config.getLubricationEpsCritical();
   set.cutoffFactor = config.getLubricationCutoffFactor();
   set.meshClampFactor = config.getLubricationMeshClampFactor();
